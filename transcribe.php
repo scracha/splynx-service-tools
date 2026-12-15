@@ -30,27 +30,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['audio_file']) && emp
         $fileType = mime_content_type($file['tmp_name']);
         $fileExtension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
         
-        // Check file size (OpenAI limit is 25MB)
+        // Check file size (OpenAI limit is 25MB; Gemini inline base64 + JSON cap is ~14MB raw)
+        $geminiMaxBytes = 14 * 1024 * 1024;
         if ($file['size'] > 25 * 1024 * 1024) {
             $error = 'File size exceeds 25MB limit.';
+        } elseif (!$useOpenAI && $useGoogleAI && $file['size'] > $geminiMaxBytes) {
+            $error = 'File size exceeds Google AI inline limit (14MB).';
         } elseif (!in_array($fileType, $allowedTypes) && !in_array($fileExtension, ['wav', 'mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'webm'])) {
             $error = 'Invalid file type. Please upload a WAV, MP3, MP4, or WebM audio file.';
         } else {
-            // Call transcription API (prefer Google AI Studio)
-            if ($useGoogleAI) {
-                $transcription = transcribeWithGoogleAI($file['tmp_name'], $file['name'], $googleAIStudioKey);
-                $usedProvider = 'Google AI Studio';
-            } else {
-                $transcription = transcribeWithOpenAI($file['tmp_name'], $file['name'], $openAPIkey);
-                $usedProvider = 'OpenAI Whisper';
+            $result = ['ok' => false, 'text' => '', 'error' => ''];
+
+            // Prefer Google AI Studio when within inline limit; fallback to OpenAI if configured
+            if ($useGoogleAI && $file['size'] <= $geminiMaxBytes) {
+                $result = transcribeWithGoogleAI($file['tmp_name'], $file['name'], $googleAIStudioKey);
+                if ($result['ok']) {
+                    $usedProvider = 'Google AI Studio';
+                } elseif ($useOpenAI) {
+                    $result = transcribeWithOpenAI($file['tmp_name'], $file['name'], $openAPIkey);
+                    if ($result['ok']) {
+                        $usedProvider = 'OpenAI Whisper (fallback)';
+                    }
+                }
+            } elseif ($useOpenAI) {
+                $result = transcribeWithOpenAI($file['tmp_name'], $file['name'], $openAPIkey);
+                if ($result['ok']) {
+                    $usedProvider = 'OpenAI Whisper';
+                }
             }
-            
-            if ($transcription === false || empty($transcription)) {
-                $error = "Failed to transcribe audio using $usedProvider. Please check your API key and try again.";
-            } elseif (strpos($transcription, 'failed') !== false || strpos($transcription, 'error') !== false) {
-                // Error message returned from transcription function
-                $error = $transcription;
+
+            if (!$result['ok'] || $result['text'] === '') {
+                $error = $result['error'] ?: 'Failed to transcribe audio. Please check your API key and try again.';
             } else {
+                $transcription = $result['text'];
                 $uploadedFile = $file['name'];
             }
         }
@@ -61,9 +73,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['audio_file']) && emp
  * Transcribe audio file using Google AI Studio (Gemini) API
  */
 function transcribeWithGoogleAI($filePath, $fileName, $apiKey) {
-    // Read and encode file content
     $fileContent = file_get_contents($filePath);
+    if ($fileContent === false) {
+        return ['ok' => false, 'text' => '', 'error' => 'Failed to read uploaded audio file.'];
+    }
     $base64Audio = base64_encode($fileContent);
+    unset($fileContent);
     $mimeType = mime_content_type($filePath);
     
     // Use Gemini with inline audio data
@@ -104,23 +119,23 @@ function transcribeWithGoogleAI($filePath, $fileName, $apiKey) {
     
     if ($response === false) {
         error_log("Google AI transcription cURL error: " . $curlError);
-        return "Transcription failed: " . $curlError;
+        return ['ok' => false, 'text' => '', 'error' => "Google AI transcription failed: " . $curlError];
     }
     
     if ($httpCode !== 200) {
         error_log("Google AI transcription error (HTTP $httpCode): " . $response);
-        return "Transcription failed (HTTP $httpCode): " . substr($response, 0, 300);
+        return ['ok' => false, 'text' => '', 'error' => "Google AI transcription failed (HTTP $httpCode): " . substr($response, 0, 300)];
     }
     
     $result = json_decode($response, true);
     $text = $result['candidates'][0]['content']['parts'][0]['text'] ?? null;
     
-    if (!$text) {
+    if ($text === null || $text === '') {
         error_log("Google AI: No text in response. Response: " . $response);
-        return "Transcription failed: No text in response";
+        return ['ok' => false, 'text' => '', 'error' => 'Google AI transcription failed: No text in response'];
     }
     
-    return $text;
+    return ['ok' => true, 'text' => $text, 'error' => ''];
 }
 
 /**
@@ -155,17 +170,21 @@ function transcribeWithOpenAI($filePath, $fileName, $apiKey) {
     
     if ($response === false) {
         error_log("Transcription cURL Error: " . $curlError);
-        return false;
+        return ['ok' => false, 'text' => '', 'error' => 'OpenAI transcription failed: ' . $curlError];
     }
     
     $result = json_decode($response, true);
     
     if ($httpCode !== 200) {
         error_log("Transcription API Error (HTTP $httpCode): " . $response);
-        return false;
+        return ['ok' => false, 'text' => '', 'error' => "OpenAI transcription failed (HTTP $httpCode)"];
     }
     
-    return $result['text'] ?? false;
+    $text = $result['text'] ?? null;
+    if ($text === null || $text === '') {
+        return ['ok' => false, 'text' => '', 'error' => 'OpenAI transcription failed: Empty response'];
+    }
+    return ['ok' => true, 'text' => $text, 'error' => ''];
 }
 ?>
 <!DOCTYPE html>

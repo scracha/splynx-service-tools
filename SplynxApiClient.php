@@ -12,6 +12,8 @@ class SplynxApiClient
     private $apiSecret;
     private $requestTimeout = 30; // Default 30 second timeout
     private $connectTimeout = 10; // Default 10 second connection timeout
+    private $lastHttpCode = 0;
+    private $lastError = null;
 
     public function __construct($apiUrl, $apiKey, $apiSecret)
     {
@@ -38,6 +40,65 @@ class SplynxApiClient
     public function setConnectTimeout($seconds)
     {
         $this->connectTimeout = $seconds;
+    }
+
+    public function getLastHttpCode()
+    {
+        return $this->lastHttpCode;
+    }
+
+    public function getLastError()
+    {
+        return $this->lastError;
+    }
+
+    /**
+     * GET request with exponential backoff retry for transient network, 429, and 5xx errors.
+     *
+     * @return array|bool Decoded response on success, or false if all retries fail.
+     */
+    public function getWithRetry($endpoint, $params = [], $maxRetries = 4, $retryDelay = 10)
+    {
+        $attempt = 0;
+
+        while ($attempt < $maxRetries) {
+            try {
+                $attempt++;
+                $result = $this->get($endpoint, $params);
+                if ($this->lastHttpCode >= 400) {
+                    if ($this->lastHttpCode === 404) {
+                        return $result;
+                    }
+                    throw new Exception("API request failed with HTTP code {$this->lastHttpCode}");
+                }
+                return $result;
+            } catch (Exception $e) {
+                $errorMsg = $e->getMessage();
+                $isRetryable = (
+                    strpos($errorMsg, 'timed out') !== false ||
+                    strpos($errorMsg, 'timeout') !== false ||
+                    strpos($errorMsg, 'Timeout') !== false ||
+                    strpos($errorMsg, "Couldn't connect") !== false ||
+                    strpos($errorMsg, 'Failed to connect') !== false ||
+                    strpos($errorMsg, 'Connection refused') !== false ||
+                    strpos($errorMsg, 'SSL_read') !== false ||
+                    strpos($errorMsg, 'decryption failed') !== false ||
+                    strpos($errorMsg, 'HTTP code 429') !== false ||
+                    strpos($errorMsg, 'HTTP code 5') !== false
+                );
+
+                if ($isRetryable && $attempt < $maxRetries) {
+                    $delay = $retryDelay * pow(2, $attempt - 1);
+                    error_log("SplynxApiClient RETRY: Attempt {$attempt}/{$maxRetries} failed for {$endpoint} ({$errorMsg}). Sleeping {$delay}s...");
+                    sleep($delay);
+                } else {
+                    error_log("SplynxApiClient ERROR: {$endpoint} failed after {$attempt} attempt(s): {$errorMsg}");
+                    return false;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -149,8 +210,12 @@ class SplynxApiClient
             }
         }
 
+        $this->lastHttpCode = 0;
+        $this->lastError = null;
+
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $this->lastHttpCode = (int)$httpCode;
         $curlError = curl_error($ch);
         $curlErrno = curl_errno($ch);
         curl_close($ch);
@@ -173,10 +238,14 @@ class SplynxApiClient
             return $responseData !== null ? $responseData : true;
         }
 
-        // Handle 404 gracefully for traffic counter endpoints (common for missing data)
+        // Handle 404 gracefully for GET (e.g. missing traffic counter data), but fail for mutations
         if ($httpCode === 404) {
             error_log("INFO: {$method} {$url} returned HTTP 404 (no data found)");
-            return [];
+            if ($method === 'GET') {
+                return [];
+            }
+            $this->lastError = 'HTTP 404 Not Found';
+            throw new Exception("API request failed with HTTP code 404");
         }
 
         // Handle other HTTP errors
@@ -191,10 +260,12 @@ class SplynxApiClient
             echo "ERROR: API Request failed with HTTP {$httpCode}. Response: " . substr($response, 0, 200) . "\n";
         }
 
-        // For validation errors (422), return the response data so caller can inspect
+        // For validation errors (422), record error and return body for inspection
         if ($httpCode === 422 && $responseData !== null) {
+            $this->lastError = $responseData;
             return $responseData;
         }
+        $this->lastError = $responseData !== null ? $responseData : substr($response, 0, 500);
 
         // For other errors, throw exception
         throw new Exception("API request failed with HTTP code {$httpCode}");
@@ -210,13 +281,14 @@ class SplynxApiClient
     public function post($endpoint, $data)
     {
         $url = $this->apiUrl . '/' . ltrim($endpoint, '/');
-        
-        // Debug logging
-        error_log("DEBUG: Attempting POST to: $url");
-        error_log("DEBUG: Payload: " . json_encode($data));
 
         try {
-            return $this->makeRequest($url, 'POST', $data);
+            $result = $this->makeRequest($url, 'POST', $data);
+            if ($this->lastHttpCode < 200 || $this->lastHttpCode >= 300) {
+                error_log("POST {$endpoint} failed with HTTP {$this->lastHttpCode}: " . json_encode($this->lastError));
+                return false;
+            }
+            return $result;
         } catch (Exception $e) {
             // This is a global used in CLI scripts to suppress output
             global $isSilent;
@@ -233,7 +305,7 @@ class SplynxApiClient
      *
      * @param string $endpoint The API endpoint.
      * @param array $data Data to be sent in the request body.
-     * @return array|bool Decoded JSON response array on success, false on failure.
+     * @return bool True only on 2xx success, false on failure (including 422 validation errors).
      */
     public function put($endpoint, $data)
     {
@@ -241,13 +313,11 @@ class SplynxApiClient
 
         try {
             $result = $this->makeRequest($url, 'PUT', $data);
-            
-            // For PUT operations, treat successful HTTP codes as simple success
-            if ($result === true || is_array($result)) {
+            if ($this->lastHttpCode >= 200 && $this->lastHttpCode < 300) {
                 return true;
             }
-            
-            return $result;
+            error_log("PUT {$endpoint} failed with HTTP {$this->lastHttpCode}: " . json_encode($this->lastError));
+            return false;
         } catch (Exception $e) {
             // This is a global used in CLI scripts to suppress output
             global $isSilent;

@@ -8,18 +8,10 @@
  * service details for a given IP.
  */
 
-require_once 'config.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
 
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
-
-// Handle preflight requests
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(204);
-    exit;
-}
 
 // --- 1. Validate Input & Get Filters ---
 $targetIp = $_GET['ipv4'] ?? null;
@@ -94,9 +86,8 @@ if (isset($filteredServices[$targetIp])) {
 
     if ($customerId && $serviceStatus === 'active') {
         // Tickets
-        $ticketStorePath = '/dev/shm/splynx_open_tickets.json';
-        if (file_exists($ticketStorePath)) {
-            $allTickets = json_decode(file_get_contents($ticketStorePath), true) ?? [];
+        if (file_exists(TICKET_STORE_PATH)) {
+            $allTickets = readJsonStore(TICKET_STORE_PATH, []);
             $custTickets = array_values(array_filter($allTickets, fn($t) => ($t['customer_id'] ?? null) == $customerId));
             // Sort newest first by created_at
             usort($custTickets, function($a, $b) {
@@ -108,9 +99,8 @@ if (isset($filteredServices[$targetIp])) {
         }
 
         // Tasks
-        $taskStorePath = '/dev/shm/splynx_open_tasks.json';
-        if (file_exists($taskStorePath)) {
-            $allTasks = json_decode(file_get_contents($taskStorePath), true) ?? [];
+        if (file_exists(TASK_STORE_PATH)) {
+            $allTasks = readJsonStore(TASK_STORE_PATH, []);
             $custTasks = array_values(array_filter($allTasks, fn($t) => ($t['related_customer_id'] ?? null) == $customerId));
             // Sort newest first by created_at
             usort($custTasks, function($a, $b) {

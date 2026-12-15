@@ -4,15 +4,12 @@
  * Version: 5.0.0 - Tasks + Tickets on Map
  */
 
-require_once 'config.php';
-require_once 'googleMapsApi.php';
-global $googleApiKey, $dashboardTitle, $defaultLat, $defaultLng, $geoBoundary;
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
+global $googleApiKey, $dashboardTitle, $defaultLat, $defaultLng, $geoBoundary, $geocodeRegion;
 
-const TICKET_STORE_PATH = '/dev/shm/splynx_open_tickets.json';
-const TASK_STORE_PATH   = '/dev/shm/splynx_open_tasks.json';
-
-$tickets = file_exists(TICKET_STORE_PATH) ? json_decode(file_get_contents(TICKET_STORE_PATH), true) : [];
-$tasks   = file_exists(TASK_STORE_PATH)   ? json_decode(file_get_contents(TASK_STORE_PATH), true)   : [];
+$tickets = readJsonStore(TICKET_STORE_PATH, []);
+$tasks   = readJsonStore(TASK_STORE_PATH, []);
 
 // Clamp out-of-bounds coordinates to default location (safety net)
 // Any marker with coords outside NZ (including 0,0) gets relocated to Wellington
@@ -157,28 +154,30 @@ $mapTasks = $tasks;
             </div>
         </div>
         
-        <div class="hidden md:flex items-center bg-slate-800 px-4 py-2 rounded-full border border-slate-700 space-x-4">
+        <div class="flex flex-wrap items-center bg-slate-800 px-3 py-1.5 rounded-full border border-slate-700 gap-3">
             <div class="flex items-center space-x-2">
                 <label class="flex items-center cursor-pointer"><input type="checkbox" id="showTicketsToggle" checked onchange="onTicketToggle()" class="w-4 h-4 accent-emerald-500 mr-1"><span class="text-[10px] font-bold text-emerald-400 uppercase">Tickets</span></label>
                 <label class="flex items-center cursor-pointer"><input type="checkbox" id="showTasksToggle" checked onchange="onTaskToggle()" class="w-4 h-4 accent-amber-500 mr-1"><span class="text-[10px] font-bold text-amber-400 uppercase">Tasks</span></label>
             </div>
-            <div class="h-4 w-px bg-slate-600"></div>
+            <div class="hidden sm:block h-4 w-px bg-slate-600"></div>
             <div class="flex items-center">
-                <span class="material-icons text-emerald-400 text-sm mr-2">location_on</span>
+                <span class="material-icons text-emerald-400 text-sm mr-1">location_on</span>
                 <span class="text-xs font-bold tracking-widest uppercase">Visible: <span id="headerMarkerCount" class="text-emerald-400 ml-1">0</span></span>
             </div>
-            <div class="h-4 w-px bg-slate-600"></div>
+            <div class="hidden sm:block h-4 w-px bg-slate-600"></div>
             <div class="flex items-center">
-                <span class="material-icons text-red-400 text-sm mr-2">location_off</span>
+                <span class="material-icons text-red-400 text-sm mr-1">location_off</span>
                 <span class="text-xs font-bold tracking-widest uppercase mr-2">No Address: <span id="headerNoAddressCount" class="text-red-400 ml-1">0</span></span>
                 <input type="checkbox" id="noAddressOnlyToggle" class="w-4 h-4 cursor-pointer accent-red-500" onchange="applyFilters()">
             </div>
         </div>
 
         <div class="flex items-center space-x-2">
+            <button id="refreshBannerBtn" onclick="window.location.reload()" class="hidden bg-amber-500 hover:bg-amber-600 text-slate-900 px-3 py-2 rounded text-xs font-black shadow-md animate-pulse">UPDATES AVAILABLE - RELOAD</button>
             <button onclick="fitToVisibleMarkers()" class="bg-purple-600 px-3 py-2 rounded text-xs font-bold shadow-md" title="Zoom to visible tickets">FIT MAP</button>
             <button onclick="getDirections()" class="bg-blue-600 px-3 py-2 rounded text-xs font-bold shadow-md">NAVIGATE</button>
             <button onclick="printSelected()" class="bg-emerald-600 px-3 py-2 rounded text-xs font-bold shadow-md">PRINT (<span id="selectedCount">0</span>)</button>
+            <button id="clearSelectionBtn" onclick="clearSelections()" class="bg-slate-700 hover:bg-slate-600 px-2.5 py-2 rounded text-xs font-bold shadow-md" title="Clear selected items">CLEAR</button>
         </div>
     </header>
 
@@ -205,6 +204,7 @@ $mapTasks = $tasks;
             <div class="p-4 bg-slate-50 border-b layer-filters" id="ticketFilters">
                 <div class="flex justify-between items-center mb-3">
                     <h2 class="text-[10px] font-black text-slate-400 uppercase">Filters</h2>
+                    <button type="button" onclick="resetAllFilters()" class="text-[9px] text-blue-600 hover:underline font-bold uppercase">Reset Filters</button>
                 </div>
 
                 <!-- Sort Controls -->
@@ -286,14 +286,15 @@ $mapTasks = $tasks;
             <div class="p-4 bg-slate-50 border-b layer-filters hidden" id="taskFilters">
                 <div class="flex justify-between items-center mb-3">
                     <h2 class="text-[10px] font-black text-amber-600 uppercase">Task Filters</h2>
+                    <button type="button" onclick="resetAllFilters()" class="text-[9px] text-amber-600 hover:underline font-bold uppercase">Reset Filters</button>
                 </div>
 
                 <div class="mb-3 p-2 bg-white rounded border border-slate-200 task-filter-section">
                     <label class="text-[10px] font-bold text-slate-500 uppercase block mb-1">Sort By</label>
                     <select id="taskSortBy" onchange="applyTaskSorting()" class="w-full text-xs p-1.5 border rounded">
                         <option value="priority">Priority (Default)</option>
-                        <option value="scheduled_newest">Scheduled (Newest First)</option>
-                        <option value="scheduled_oldest">Scheduled (Oldest First)</option>
+                        <option value="scheduled_newest">Status Changed (Newest)</option>
+                        <option value="scheduled_oldest">Status Changed (Oldest)</option>
                         <option value="customer_name">Customer Name (A-Z)</option>
                         <option value="task_id">Task ID (Highest First)</option>
                     </select>
@@ -431,6 +432,17 @@ $mapTasks = $tasks;
                        class="text-sm font-black text-blue-700 hover:underline block truncate mb-1">
                         <?php echo htmlspecialchars($t['customer_name']); ?>
                     </a>
+                    <div class="flex flex-wrap gap-1 mb-1.5">
+                        <?php if (!empty($t['status_label'])): ?>
+                        <span class="text-[9px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded"><?php echo htmlspecialchars($t['status_label']); ?></span>
+                        <?php endif; ?>
+                        <?php if (!empty($t['type_label'])): ?>
+                        <span class="text-[9px] font-bold bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded"><?php echo htmlspecialchars($t['type_label']); ?></span>
+                        <?php endif; ?>
+                        <?php if (!empty($t['router_name']) && $t['router_name'] !== 'Unknown'): ?>
+                        <span class="text-[9px] font-bold bg-purple-50 text-purple-700 px-1.5 py-0.5 rounded"><?php echo htmlspecialchars($t['router_name']); ?></span>
+                        <?php endif; ?>
+                    </div>
 
                     <div class="space-y-2 mt-2">
 						<div class="flex items-center text-slate-600 text-[11px]">
@@ -514,6 +526,14 @@ $mapTasks = $tasks;
                     <?php else: ?>
                     <span class="text-sm text-slate-400 block mb-1">No linked customer</span>
                     <?php endif; ?>
+                    <div class="flex flex-wrap gap-1 mb-1.5">
+                        <?php if (!empty($tk['project'])): ?>
+                        <span class="text-[9px] font-bold bg-amber-50 text-amber-800 px-1.5 py-0.5 rounded"><?php echo htmlspecialchars($tk['project']); ?></span>
+                        <?php endif; ?>
+                        <?php if (!empty($tk['location']) && $tk['location'] !== 'No Location'): ?>
+                        <span class="text-[9px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded"><?php echo htmlspecialchars($tk['location']); ?></span>
+                        <?php endif; ?>
+                    </div>
 
                     <div class="space-y-2 mt-2">
                         <div class="flex items-center text-slate-600 text-[11px]">
@@ -545,10 +565,16 @@ $mapTasks = $tasks;
     <script>
         let map; let markers = {}; let taskMarkers = {}; let selectedIds = new Set(); let selectedTaskIds = new Set(); let searchMarker = null; let markerCluster = null;
         let activeLayer = 'tickets';
-        const tickets = <?php echo json_encode(array_values($mapTickets)); ?>;
-        const tasks = <?php echo json_encode(array_values($mapTasks)); ?>;
-        const typeConfig = <?php echo json_encode($typeConfig); ?>;
-        const projectConfig = <?php echo json_encode($projectConfig); ?>;
+        const tickets = <?php echo json_encode(array_values($mapTickets), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+        const tasks = <?php echo json_encode(array_values($mapTasks), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+        const typeConfig = <?php echo json_encode($typeConfig, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+        const projectConfig = <?php echo json_encode($projectConfig, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+        function escapeHtml(str) {
+            return String(str ?? '').replace(/[&<>"']/g, s => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[s]);
+        }
 
         function initMap() {
             // Restore filters from localStorage before applying
@@ -627,10 +653,13 @@ $mapTasks = $tasks;
                     }
                 }
 
+                const safeBaseUrl = escapeHtml(baseUrl);
+                const safeTicketId = encodeURIComponent(t.ticket_id);
+                const safeCustId = encodeURIComponent(t.customer_id);
                 const phoneHtml = (t.customer_phone && t.customer_phone !== 'N/A') 
                     ? `<div class="flex items-center text-slate-900 mt-1">
                          <span class="material-icons text-[14px] mr-1 text-emerald-600">phone</span>
-                         <a href="tel:${cleanPhone}" class="text-xs font-black underline hover:text-blue-600">${t.customer_phone}</a>
+                         <a href="tel:${escapeHtml(cleanPhone)}" class="text-xs font-black underline hover:text-blue-600">${escapeHtml(t.customer_phone)}</a>
                        </div>`
                     : '';
 
@@ -646,17 +675,17 @@ $mapTasks = $tasks;
                const info = new google.maps.InfoWindow({ content: `
 					<div class="p-2 min-w-[240px] font-sans">
                         <div class="flex justify-between items-center mb-1">
-						    <div class="text-[10px] font-black text-slate-400 uppercase">${t.priority} PRIORITY</div>
-                            <div class="text-[9px] text-slate-600 font-bold italic uppercase">${formattedDate}</div>
+						    <div class="text-[10px] font-black text-slate-400 uppercase">${escapeHtml(t.priority)} PRIORITY</div>
+                            <div class="text-[9px] text-slate-600 font-bold italic uppercase">${escapeHtml(formattedDate)}</div>
                         </div>
-						<a href="${baseUrl}/admin/tickets/opened--view?id=${t.ticket_id}" target="_blank" class="text-base font-bold text-blue-600 hover:underline block mb-0.5">${t.subject}</a>
-						<a href="${baseUrl}/admin/customers/view?id=${t.customer_id}" target="_blank" class="text-sm font-black text-slate-900 hover:underline block mb-2">${t.customer_name}</a>
+						<a href="${safeBaseUrl}/admin/tickets/opened--view?id=${safeTicketId}" target="_blank" class="text-base font-bold text-blue-600 hover:underline block mb-0.5">${escapeHtml(t.subject)}</a>
+						<a href="${safeBaseUrl}/admin/customers/view?id=${safeCustId}" target="_blank" class="text-sm font-black text-slate-900 hover:underline block mb-2">${escapeHtml(t.customer_name)}</a>
 						<div class="space-y-1.5 mb-3">
-							<div class="text-[11px] text-slate-600"><b>Agent:</b> ${t.assigned_to || 'Unassigned'}</div>
-							<div class="text-xs text-slate-800"><b>Address:</b> ${t.service_address}</div>
+							<div class="text-[11px] text-slate-600"><b>Agent:</b> ${escapeHtml(t.assigned_to || 'Unassigned')}</div>
+							<div class="text-xs text-slate-800"><b>Address:</b> ${escapeHtml(t.service_address)}</div>
                             ${phoneHtml}
 						</div>
-						<button onclick="toggleHighlight('${t.ticket_id}')" class="w-full text-[10px] bg-blue-600 text-white font-black py-2 rounded uppercase shadow-sm hover:bg-blue-700">
+						<button onclick="toggleHighlight('${escapeHtml(t.ticket_id)}')" class="w-full text-[10px] bg-blue-600 text-white font-black py-2 rounded uppercase shadow-sm hover:bg-blue-700">
 							Select for Dispatch
 						</button>
 					</div>` 
@@ -682,15 +711,17 @@ $mapTasks = $tasks;
                 
                 const schedDate = (tk.last_status_changed || tk.created_at) ? new Date(tk.last_status_changed || tk.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'No Date';
                 
+                const safeBaseUrl = escapeHtml(baseUrl);
+                const safeTaskId = encodeURIComponent(tk.task_id);
                 const phoneHtml = (tk.customer_phone && tk.customer_phone !== 'N/A') 
                     ? `<div class="flex items-center text-slate-900 mt-1">
                          <span class="material-icons text-[14px] mr-1 text-emerald-600">phone</span>
-                         <a href="tel:${cleanPhone}" class="text-xs font-black underline hover:text-blue-600">${tk.customer_phone}</a>
+                         <a href="tel:${escapeHtml(cleanPhone)}" class="text-xs font-black underline hover:text-blue-600">${escapeHtml(tk.customer_phone)}</a>
                        </div>`
                     : '';
 
                 const customerHtml = tk.related_customer_id 
-                    ? `<a href="${baseUrl}/admin/customers/view?id=${tk.related_customer_id}" target="_blank" class="text-sm font-black text-slate-900 hover:underline block mb-2">${tk.customer_name}</a>`
+                    ? `<a href="${safeBaseUrl}/admin/customers/view?id=${encodeURIComponent(tk.related_customer_id)}" target="_blank" class="text-sm font-black text-slate-900 hover:underline block mb-2">${escapeHtml(tk.customer_name)}</a>`
                     : '<span class="text-sm text-slate-400 block mb-2">No linked customer</span>';
 
                 const marker = new google.maps.Marker({
@@ -705,17 +736,17 @@ $mapTasks = $tasks;
                 const info = new google.maps.InfoWindow({ content: `
                     <div class="p-2 min-w-[240px] font-sans">
                         <div class="flex justify-between items-center mb-1">
-                            <div class="text-[10px] font-black uppercase" style="color:${pcfg.color}">${tk.priority} PRIORITY &middot; ${tk.project}</div>
-                            <div class="text-[9px] text-slate-600 font-bold italic uppercase">${schedDate}</div>
+                            <div class="text-[10px] font-black uppercase" style="color:${escapeHtml(pcfg.color)}">${escapeHtml(tk.priority)} PRIORITY &middot; ${escapeHtml(tk.project)}</div>
+                            <div class="text-[9px] text-slate-600 font-bold italic uppercase">${escapeHtml(schedDate)}</div>
                         </div>
-                        <a href="${baseUrl}/admin/scheduling/tasks--view?id=${tk.task_id}" target="_blank" class="text-base font-bold text-amber-700 hover:underline block mb-0.5">${tk.title}</a>
+                        <a href="${safeBaseUrl}/admin/scheduling/tasks--view?id=${safeTaskId}" target="_blank" class="text-base font-bold text-amber-700 hover:underline block mb-0.5">${escapeHtml(tk.title)}</a>
                         ${customerHtml}
                         <div class="space-y-1.5 mb-3">
-                            <div class="text-[11px] text-slate-600"><b>Assignee:</b> ${tk.assignee || 'Unassigned'}</div>
-                            <div class="text-xs text-slate-800"><b>Address:</b> ${tk.address}</div>
+                            <div class="text-[11px] text-slate-600"><b>Assignee:</b> ${escapeHtml(tk.assignee || 'Unassigned')}</div>
+                            <div class="text-xs text-slate-800"><b>Address:</b> ${escapeHtml(tk.address)}</div>
                             ${phoneHtml}
                         </div>
-                        <button onclick="toggleTaskHighlight('${tk.task_id}')" class="w-full text-[10px] text-white font-black py-2 rounded uppercase shadow-sm" style="background:${pcfg.color}">
+                        <button onclick="toggleTaskHighlight('${escapeHtml(tk.task_id)}')" class="w-full text-[10px] text-white font-black py-2 rounded uppercase shadow-sm" style="background:${escapeHtml(pcfg.color)}">
                             Select for Dispatch
                         </button>
                     </div>` 
@@ -760,24 +791,28 @@ $mapTasks = $tasks;
             
             if (tickets.length) map.fitBounds(bounds);
             applyFilters();
+            applySorting();
+            applyTaskSorting();
         }
 
         function saveFilters() {
+            const getUnchecked = (cls) => Array.from(document.querySelectorAll('.' + cls + ':not(:checked)')).map(cb => cb.value);
             const preferences = {
-                agents: Array.from(document.querySelectorAll('.agent-checkbox:checked')).map(cb => cb.value),
-                statuses: Array.from(document.querySelectorAll('.status-checkbox:checked')).map(cb => cb.value),
-                types: Array.from(document.querySelectorAll('.type-checkbox:checked')).map(cb => cb.value),
-                priorities: Array.from(document.querySelectorAll('.priority-checkbox:checked')).map(cb => cb.value),
+                filterVersion: 2,
+                uncheckedAgents: getUnchecked('agent-checkbox'),
+                uncheckedStatuses: getUnchecked('status-checkbox'),
+                uncheckedTypes: getUnchecked('type-checkbox'),
+                uncheckedPriorities: getUnchecked('priority-checkbox'),
                 noAddressOnly: document.getElementById('noAddressOnlyToggle').checked,
                 sortBy: document.getElementById('sortBy') ? document.getElementById('sortBy').value : 'priority',
                 dateFilterEnabled: document.getElementById('dateFilterEnabled').checked,
                 dateFilterValue: document.getElementById('dateFilterValue').value,
-                routerFilter: Array.from(document.querySelectorAll('.router-checkbox:checked')).map(cb => cb.value),
+                uncheckedRouters: getUnchecked('router-checkbox'),
                 // Task filters
-                taskAssignees: Array.from(document.querySelectorAll('.task-assignee-checkbox:checked')).map(cb => cb.value),
-                taskPriorities: Array.from(document.querySelectorAll('.task-priority-checkbox:checked')).map(cb => cb.value),
-                taskProjects: Array.from(document.querySelectorAll('.task-project-checkbox:checked')).map(cb => cb.value),
-                taskLocations: Array.from(document.querySelectorAll('.task-location-checkbox:checked')).map(cb => cb.value),
+                uncheckedTaskAssignees: getUnchecked('task-assignee-checkbox'),
+                uncheckedTaskPriorities: getUnchecked('task-priority-checkbox'),
+                uncheckedTaskProjects: getUnchecked('task-project-checkbox'),
+                uncheckedTaskLocations: getUnchecked('task-location-checkbox'),
                 taskSortBy: document.getElementById('taskSortBy') ? document.getElementById('taskSortBy').value : 'priority',
                 taskDateFilterEnabled: document.getElementById('taskDateFilterEnabled').checked,
                 taskDateFilterValue: document.getElementById('taskDateFilterValue').value,
@@ -787,23 +822,61 @@ $mapTasks = $tasks;
             localStorage.setItem('ticketMapFilters', JSON.stringify(preferences));
         }
 
+        function resetAllFilters() {
+            localStorage.removeItem('ticketMapFilters');
+            document.querySelectorAll('.filter-cb, .task-filter-cb').forEach(cb => { cb.checked = true; });
+            document.getElementById('tSearch').value = '';
+            document.getElementById('taskSearch').value = '';
+            document.getElementById('routerSearch').value = '';
+            filterRouterList();
+            document.getElementById('noAddressOnlyToggle').checked = false;
+            document.getElementById('showTicketsToggle').checked = true;
+            document.getElementById('showTasksToggle').checked = true;
+            const dateCb = document.getElementById('dateFilterEnabled');
+            const dateVal = document.getElementById('dateFilterValue');
+            if (dateCb && dateVal) { dateCb.checked = false; dateVal.disabled = true; }
+            const taskDateCb = document.getElementById('taskDateFilterEnabled');
+            const taskDateVal = document.getElementById('taskDateFilterValue');
+            if (taskDateCb && taskDateVal) { taskDateCb.checked = false; taskDateVal.disabled = true; }
+            if (document.getElementById('sortBy')) document.getElementById('sortBy').value = 'priority';
+            if (document.getElementById('taskSortBy')) document.getElementById('taskSortBy').value = 'priority';
+            applySorting();
+            applyTaskSorting();
+            applyFilters();
+        }
+
         function loadFilters() {
             const saved = localStorage.getItem('ticketMapFilters');
             if (!saved) return;
-            const prefs = JSON.parse(saved);
-            
-            const setBoxes = (cls, values) => {
-                if (!values) return;
-                document.querySelectorAll('.' + cls).forEach(cb => {
-                    cb.checked = values.includes(cb.value);
-                });
-            };
+            let prefs;
+            try {
+                prefs = JSON.parse(saved);
+            } catch (e) {
+                localStorage.removeItem('ticketMapFilters');
+                return;
+            }
+            if (!prefs || typeof prefs !== 'object') return;
 
-            setBoxes('agent-checkbox', prefs.agents);
-            setBoxes('status-checkbox', prefs.statuses);
-            setBoxes('type-checkbox', prefs.types);
-            setBoxes('priority-checkbox', prefs.priorities);
-            
+            if (prefs.filterVersion === 2) {
+                const setUncheckedBoxes = (cls, uncheckedValues) => {
+                    if (!Array.isArray(uncheckedValues)) return;
+                    document.querySelectorAll('.' + cls).forEach(cb => {
+                        cb.checked = !uncheckedValues.includes(cb.value);
+                    });
+                };
+
+                setUncheckedBoxes('agent-checkbox', prefs.uncheckedAgents);
+                setUncheckedBoxes('status-checkbox', prefs.uncheckedStatuses);
+                setUncheckedBoxes('type-checkbox', prefs.uncheckedTypes);
+                setUncheckedBoxes('priority-checkbox', prefs.uncheckedPriorities);
+                setUncheckedBoxes('router-checkbox', prefs.uncheckedRouters);
+
+                setUncheckedBoxes('task-assignee-checkbox', prefs.uncheckedTaskAssignees);
+                setUncheckedBoxes('task-priority-checkbox', prefs.uncheckedTaskPriorities);
+                setUncheckedBoxes('task-project-checkbox', prefs.uncheckedTaskProjects);
+                setUncheckedBoxes('task-location-checkbox', prefs.uncheckedTaskLocations);
+            }
+
             if (prefs.noAddressOnly !== undefined) {
                 document.getElementById('noAddressOnlyToggle').checked = prefs.noAddressOnly;
             }
@@ -820,22 +893,12 @@ $mapTasks = $tasks;
                 document.getElementById('dateFilterValue').value = prefs.dateFilterValue;
             }
             
-            if (prefs.routerFilter) {
-                setBoxes('router-checkbox', prefs.routerFilter);
-            }
-            
             // Update date input disabled state
             const dateCheckbox = document.getElementById('dateFilterEnabled');
             const dateInput = document.getElementById('dateFilterValue');
             if (dateCheckbox && dateInput) {
                 dateInput.disabled = !dateCheckbox.checked;
             }
-
-            // Task filters
-            setBoxes('task-assignee-checkbox', prefs.taskAssignees);
-            setBoxes('task-priority-checkbox', prefs.taskPriorities);
-            setBoxes('task-project-checkbox', prefs.taskProjects);
-            setBoxes('task-location-checkbox', prefs.taskLocations);
 
             if (prefs.taskSortBy && document.getElementById('taskSortBy')) {
                 document.getElementById('taskSortBy').value = prefs.taskSortBy;
@@ -1037,18 +1100,26 @@ $mapTasks = $tasks;
             if (m) { map.panTo(m.pos); map.setZoom(16); closeAllInfoWindows(); m.infoWindow.open(map, m.marker); }
         }
 
-        function toggleAllFilters() {
-            const container = document.getElementById('filterContainer');
-            const btn = document.getElementById('globalToggle');
-            const isHidden = container.classList.toggle('hidden');
-            
-            // Also toggle filter-section elements (Sort By and Date Filter)
-            document.querySelectorAll('.filter-section').forEach(section => {
-                section.classList.toggle('minimized', isHidden);
+        function clearSelections() {
+            selectedIds.forEach(id => {
+                const card = document.getElementById(`card-${id}`);
+                const cb = document.getElementById(`check-${id}`);
+                const m = markers[id];
+                if (card) card.classList.remove('selected');
+                if (cb) cb.checked = false;
+                if (m) m.marker.setOptions({ icon: { ...m.marker.icon, strokeColor: '#ffffff', strokeWeight: 1 } });
             });
-            
-            document.querySelectorAll('.filter-group').forEach(g => g.classList.toggle('minimized', isHidden));
-            btn.innerText = isHidden ? 'RESTORE FILTERS' : 'MINIMISE FILTERS';
+            selectedTaskIds.forEach(id => {
+                const card = document.getElementById(`task-card-${id}`);
+                const cb = document.getElementById(`task-check-${id}`);
+                const m = taskMarkers[id];
+                if (card) card.classList.remove('selected');
+                if (cb) cb.checked = false;
+                if (m) m.marker.setOptions({ icon: { ...m.marker.icon, strokeColor: '#ffffff', strokeWeight: 2 } });
+            });
+            selectedIds.clear();
+            selectedTaskIds.clear();
+            document.getElementById('selectedCount').innerText = '0';
         }
 
         function closeAllInfoWindows() { Object.values(markers).forEach(m => m.infoWindow.close()); Object.values(taskMarkers).forEach(m => m.infoWindow.close()); }
@@ -1107,19 +1178,25 @@ $mapTasks = $tasks;
                 remaining.splice(nearestIdx, 1);
             }
             
-            // Build Google Maps URL with optimized route
-            const dest = optimized[optimized.length - 1];
-            let url = `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}`;
+            // Google Maps dir URL supports ~9 waypoints (+ 1 destination = 10 stops)
+            let capped = optimized;
+            let truncatedNote = '';
+            if (optimized.length > 10) {
+                capped = optimized.slice(0, 10);
+                truncatedNote = `\n(Note: Google Maps URLs cap at 10 stops; showing nearest 10 of ${optimized.length}.)`;
+            }
+
+            const dest = capped[capped.length - 1];
+            let url = `https://www.google.com/maps/dir/?api=1&origin=My+Location&destination=${dest.lat},${dest.lng}`;
             
-            if (optimized.length > 1) {
-                const wps = optimized.slice(0, -1).map(c => `${c.lat},${c.lng}`);
+            if (capped.length > 1) {
+                const wps = capped.slice(0, -1).map(c => `${c.lat},${c.lng}`);
                 url += `&waypoints=${encodeURIComponent(wps.join('|'))}`;
             }
             
-            // Show optimization message
-            if (selArr.length > 2) {
-                const msg = `Route optimized for ${selArr.length} stops:\n\n` + 
-                           optimized.map((c, i) => `${i + 1}. ${c.name}`).join('\n');
+            if (optimized.length > 2) {
+                const msg = `Route optimized for ${capped.length} stops:${truncatedNote}\n\n` + 
+                           capped.map((c, i) => `${i + 1}. ${c.name}`).join('\n');
                 if (confirm(msg + '\n\nOpen in Google Maps?')) {
                     window.open(url, '_blank');
                 }
@@ -1131,16 +1208,17 @@ $mapTasks = $tasks;
         function printSelected() {
             if (!selectedIds.size && !selectedTaskIds.size) return alert("Select tickets or tasks.");
             const win = window.open('', '_blank');
-            let content = '<h2>Dispatch List</h2><table border="1" style="border-collapse:collapse; width:100%"><tr><th>Type</th><th>ID</th><th>Customer</th><th>Subject/Title</th><th>Address</th><th>Date</th></tr>';
+            let content = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dispatch List</title></head><body><h2>Dispatch List</h2><table border="1" style="border-collapse:collapse; width:100%"><tr><th>Type</th><th>ID</th><th>Customer</th><th>Subject/Title</th><th>Address</th><th>Date</th></tr>';
             selectedIds.forEach(id => {
                 const t = markers[id].ticket;
-                content += `<tr><td>Ticket</td><td>#${t.ticket_id}</td><td><b>${t.customer_name}</b><br>${t.customer_phone}</td><td>${t.subject}</td><td>${t.service_address}</td><td>${t.created_at}</td></tr>`;
+                content += `<tr><td>Ticket</td><td>#${escapeHtml(t.ticket_id)}</td><td><b>${escapeHtml(t.customer_name)}</b><br>${escapeHtml(t.customer_phone)}</td><td>${escapeHtml(t.subject)}</td><td>${escapeHtml(t.service_address)}</td><td>${escapeHtml(t.created_at)}</td></tr>`;
             });
             selectedTaskIds.forEach(id => {
                 const tk = taskMarkers[id].task;
-                content += `<tr style="background:#fffbeb"><td>Task</td><td>#${tk.task_id}</td><td><b>${tk.customer_name}</b><br>${tk.customer_phone}</td><td>${tk.title}</td><td>${tk.address}</td><td>${tk.scheduled_from || 'Unscheduled'}</td></tr>`;
+                const tkDate = tk.last_status_changed || tk.created_at || tk.scheduled_from || 'Unscheduled';
+                content += `<tr style="background:#fffbeb"><td>Task</td><td>#${escapeHtml(tk.task_id)}</td><td><b>${escapeHtml(tk.customer_name)}</b><br>${escapeHtml(tk.customer_phone)}</td><td>${escapeHtml(tk.title)}</td><td>${escapeHtml(tk.address)}</td><td>${escapeHtml(tkDate)}</td></tr>`;
             });
-            win.document.write(content + '</table>');
+            win.document.write(content + '</table></body></html>');
             win.document.close(); win.print();
         }
 
@@ -1408,6 +1486,41 @@ $mapTasks = $tasks;
                     m.marker.setMap(visible ? map : null);
                 }
             });
+            updateTaskFilterCounts();
+        }
+
+        function updateTaskFilterCounts() {
+            const countByProj = {}, countByAssig = {}, countByPrio = {}, countByLoc = {};
+            document.querySelectorAll('.task-card').forEach(card => {
+                if (card.style.display !== 'none') {
+                    const p = card.dataset.project || '';
+                    const a = card.dataset.assignee || '';
+                    const pr = card.dataset.priority || '';
+                    const l = card.dataset.location || '';
+                    countByProj[p] = (countByProj[p] || 0) + 1;
+                    countByAssig[a] = (countByAssig[a] || 0) + 1;
+                    countByPrio[pr] = (countByPrio[pr] || 0) + 1;
+                    countByLoc[l] = (countByLoc[l] || 0) + 1;
+                }
+            });
+            const applyBadges = (cls, mapObj) => {
+                document.querySelectorAll('.' + cls).forEach(cb => {
+                    const count = mapObj[cb.value] || 0;
+                    const label = cb.parentElement;
+                    const existing = label.querySelector('.count-badge');
+                    if (existing) existing.remove();
+                    if (count > 0) {
+                        const badge = document.createElement('span');
+                        badge.className = 'count-badge ml-auto text-[9px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-bold';
+                        badge.textContent = count;
+                        label.appendChild(badge);
+                    }
+                });
+            };
+            applyBadges('task-project-checkbox', countByProj);
+            applyBadges('task-assignee-checkbox', countByAssig);
+            applyBadges('task-priority-checkbox', countByPrio);
+            applyBadges('task-location-checkbox', countByLoc);
         }
 
         function toggleTaskHighlight(id) {
@@ -1443,13 +1556,28 @@ $mapTasks = $tasks;
             }
         }
 
-        function toggleAllTaskFilters() {
-            const container = document.getElementById('taskFilterContainer');
-            const btn = document.getElementById('taskGlobalToggle');
-            const isHidden = container.classList.toggle('hidden');
-            document.querySelectorAll('.task-filter-section').forEach(s => s.classList.toggle('minimized', isHidden));
-            btn.innerText = isHidden ? 'RESTORE FILTERS' : 'MINIMISE FILTERS';
+        async function pollForUpdates() {
+            try {
+                const [tRes, kRes] = await Promise.all([
+                    fetch('ticket_api.php', { cache: 'no-store' }),
+                    fetch('task_api.php', { cache: 'no-store' })
+                ]);
+                if (!tRes.ok || !kRes.ok) return;
+                const [tData, kData] = await Promise.all([tRes.json(), kRes.json()]);
+                if (!Array.isArray(tData) || !Array.isArray(kData)) return;
+                const maxT = tData.reduce((m, x) => Math.max(m, Number(x.ticket_id) || 0), 0);
+                const maxK = kData.reduce((m, x) => Math.max(m, Number(x.task_id) || 0), 0);
+                const curMaxT = tickets.reduce((m, x) => Math.max(m, Number(x.ticket_id) || 0), 0);
+                const curMaxK = tasks.reduce((m, x) => Math.max(m, Number(x.task_id) || 0), 0);
+                if (tData.length !== tickets.length || kData.length !== tasks.length || maxT !== curMaxT || maxK !== curMaxK) {
+                    const btn = document.getElementById('refreshBannerBtn');
+                    if (btn) btn.classList.remove('hidden');
+                }
+            } catch (e) {
+                // Silent ignore on transient poll errors
+            }
         }
+        setInterval(pollForUpdates, 60000);
 
         function applyTaskSorting() {
             const sortBy = document.getElementById('taskSortBy').value;
@@ -1510,7 +1638,13 @@ $mapTasks = $tasks;
             }, 150);
         });
         document.querySelectorAll('.task-filter-cb').forEach(cb => cb.addEventListener('change', applyTaskFilters));
-        document.getElementById('taskSearch').addEventListener('input', applyTaskFilters);
+        document.getElementById('taskSearch').addEventListener('input', function() {
+            const el = this;
+            clearTimeout(el._debounce);
+            el._debounce = setTimeout(() => {
+                applyTaskFilters();
+            }, 150);
+        });
         const sortByEl = document.getElementById('sortBy');
         if (sortByEl) {
             sortByEl.addEventListener('change', () => { applySorting(); saveFilters(); });

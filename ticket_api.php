@@ -5,12 +5,10 @@
  * Serves the pre-generated ticket data from shared memory for instant lookup.
  */
 
-require_once 'config.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
 
 header('Content-Type: application/json');
-
-// Path used by the exporter
-const TICKET_STORE_PATH = '/dev/shm/splynx_open_tickets.json';
 
 // 1. Check if the data file exists
 if (!file_exists(TICKET_STORE_PATH)) {

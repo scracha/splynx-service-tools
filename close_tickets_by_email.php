@@ -18,22 +18,19 @@
  *   --dry-run   Show which tickets would be closed without actually closing them
  */
 
-require_once 'config.php';
-require_once 'SplynxApiClient.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
+require_once __DIR__ . '/SplynxApiClient.php';
 
 global $splynxBaseUrl, $apiKey, $apiSecret;
 
-const EMAIL_LOOKUP_PATH = '/dev/shm/splynx_email_lookup.json';
-
 // --- Email-to-ID lookup cache ---
 function loadEmailLookup() {
-    if (!file_exists(EMAIL_LOOKUP_PATH)) return [];
-    $data = json_decode(file_get_contents(EMAIL_LOOKUP_PATH), true);
-    return is_array($data) ? $data : [];
+    return readJsonStore(EMAIL_LOOKUP_PATH, []);
 }
 
 function saveEmailLookup($lookup) {
-    file_put_contents(EMAIL_LOOKUP_PATH, json_encode($lookup, JSON_PRETTY_PRINT));
+    atomicWriteJson(EMAIL_LOOKUP_PATH, $lookup);
 }
 
 function cacheEmailId($email, $id) {
@@ -80,10 +77,10 @@ if ($incomingId) {
     // Verify the email matches by checking a ticket message with this ID
     echo "Verifying incoming_customer_id=$incomingId matches '$email'...\n";
     
-    $messages = $apiClient->get('admin/support/ticket-messages', [
+    $messages = $apiClient->getWithRetry('admin/support/ticket-messages', [
         'main_attributes' => ['incoming_customer_id' => $incomingId],
         'limit' => 5,
-    ]);
+    ], 3, 5);
     
     $verified = false;
     if ($messages && is_array($messages) && !isset($messages['error'])) {
@@ -118,10 +115,10 @@ if ($incomingId) {
         echo "Verifying cache is still valid...\n";
         
         // Sanity check: confirm a recent ticket with this ID still has this email
-        $messages = $apiClient->get('admin/support/ticket-messages', [
+        $messages = $apiClient->getWithRetry('admin/support/ticket-messages', [
             'main_attributes' => ['incoming_customer_id' => $cachedId, 'author_type' => 'customer'],
             'limit' => 3,
-        ]);
+        ], 3, 5);
         
         $stillValid = false;
         if ($messages && is_array($messages) && !isset($messages['error'])) {
@@ -151,13 +148,14 @@ if ($incomingId) {
         $offset = 0;
         $fetching = true;
         $checked = 0;
+        $seenSearchTickets = [];
         
         while ($fetching && !$incomingId) {
-            $tickets = $apiClient->get('admin/support/tickets', [
+            $tickets = $apiClient->getWithRetry('admin/support/tickets', [
                 'main_attributes' => ['customer_id' => 0],
                 'limit' => $pageSize,
                 'offset' => $offset,
-            ]);
+            ], 3, 5);
             
             if (!$tickets || !is_array($tickets) || empty($tickets) || isset($tickets['error'])) {
                 $fetching = false;
@@ -165,16 +163,22 @@ if ($incomingId) {
             }
             
             foreach ($tickets as $ticket) {
+                $tId = $ticket['id'] ?? null;
+                if ($tId === null || isset($seenSearchTickets[$tId])) {
+                    $fetching = false;
+                    break;
+                }
+                $seenSearchTickets[$tId] = true;
+
                 if (($ticket['closed'] ?? 0) == 1) continue;
                 if (($ticket['trash'] ?? 0) == 1) continue;
                 
-                $tId = $ticket['id'];
                 $checked++;
                 
-                $messages = $apiClient->get('admin/support/ticket-messages', [
+                $messages = $apiClient->getWithRetry('admin/support/ticket-messages', [
                     'main_attributes' => ['ticket_id' => $tId, 'author_type' => 'customer'],
                     'limit' => 3,
-                ]);
+                ], 3, 5);
                 
                 if ($messages && is_array($messages) && !isset($messages['error'])) {
                     foreach ($messages as $msg) {
@@ -218,13 +222,14 @@ $ticketsToClose = [];
 $pageSize = 500;
 $offset = 0;
 $fetching = true;
+$seenCloseTickets = [];
 
 while ($fetching) {
-    $tickets = $apiClient->get('admin/support/tickets', [
+    $tickets = $apiClient->getWithRetry('admin/support/tickets', [
         'main_attributes' => ['incoming_customer_id' => $incomingId],
         'limit' => $pageSize,
         'offset' => $offset,
-    ]);
+    ], 3, 5);
     
     if (!$tickets || !is_array($tickets) || empty($tickets) || isset($tickets['error'])) {
         $fetching = false;
@@ -232,11 +237,18 @@ while ($fetching) {
     }
     
     foreach ($tickets as $ticket) {
+        $tId = $ticket['id'] ?? null;
+        if ($tId === null || isset($seenCloseTickets[$tId])) {
+            $fetching = false;
+            break;
+        }
+        $seenCloseTickets[$tId] = true;
+
         if (($ticket['closed'] ?? 0) == 1) continue;
         if (($ticket['trash'] ?? 0) == 1) continue;
         
         $ticketsToClose[] = [
-            'id' => $ticket['id'],
+            'id' => $tId,
             'subject' => $ticket['subject'] ?? 'No Subject',
         ];
     }

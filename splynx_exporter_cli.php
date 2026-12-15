@@ -8,9 +8,11 @@
  * indexed by IPv4 address for fast lookup.
  */
 
-require_once 'config.php';
-// Load the Splynx API Client class from its dedicated file
-require_once 'SplynxApiClient.php'; 
+require_once __DIR__ . '/config.php';
+
+// Load the Splynx API Client class and shared store helpers
+require_once __DIR__ . '/SplynxApiClient.php';
+require_once __DIR__ . '/store_helpers.php';
 
 // Silence all output during background operation
 $isSilent = !in_array('--verbose', $argv ?? []); 
@@ -21,49 +23,17 @@ $serviceCount = 0;
 // --- End Debug Code ---
 
 /**
- * Fetch data from Splynx API with retry logic for timeout errors
+ * Fetch data from Splynx API with exponential backoff retry logic
  * 
  * @param SplynxApiClient $apiClient The API client instance
  * @param string $endpoint The API endpoint to call
  * @param array $params Query parameters
- * @param int $maxRetries Maximum number of retry attempts (default: 3)
- * @param int $retryDelay Delay in seconds between retries (default: 60)
+ * @param int $maxRetries Maximum number of retry attempts (default: 4)
+ * @param int $retryDelay Initial delay in seconds (doubles each attempt: 10, 20, 40, 80...)
  * @return array|bool The API response or false on failure
  */
-function fetchWithRetry($apiClient, $endpoint, $params = [], $maxRetries = 3, $retryDelay = 60) {
-    $attempt = 0;
-    
-    while ($attempt < $maxRetries) {
-        try {
-            $attempt++;
-            $result = $apiClient->get($endpoint, $params);
-            
-            // Success - return the result (no logging on success)
-            return $result;
-            
-        } catch (Exception $e) {
-            $errorMsg = $e->getMessage();
-            
-            // Check if this is a timeout error
-            $isTimeout = (strpos($errorMsg, 'timed out') !== false || strpos($errorMsg, 'timeout') !== false);
-            
-            if ($isTimeout && $attempt < $maxRetries) {
-                // Wait before retrying (only log on failure)
-                error_log("CRON WARNING: Attempt {$attempt}/{$maxRetries} timed out for {$endpoint}. Waiting {$retryDelay} seconds before retry...");
-                sleep($retryDelay);
-            } else if ($attempt >= $maxRetries) {
-                // Max retries reached
-                error_log("CRON ERROR: Max retries ({$maxRetries}) reached for {$endpoint}. Giving up. Last error: {$errorMsg}");
-                return false;
-            } else {
-                // Non-timeout error - don't retry
-                error_log("CRON ERROR: Non-timeout error for {$endpoint}: {$errorMsg}");
-                return false;
-            }
-        }
-    }
-    
-    return false;
+function fetchWithRetry($apiClient, $endpoint, $params = [], $maxRetries = 4, $retryDelay = 10) {
+    return $apiClient->getWithRetry($endpoint, $params, $maxRetries, $retryDelay);
 }
 
 // --- Main Execution ---
@@ -78,7 +48,7 @@ $apiClient->setRequestTimeout(120);
 
 // --- Fetch all routers for name lookup ---
 $routerMap = [];
-$routersRaw = $apiClient->get('admin/networking/routers', ['limit' => 5000]);
+$routersRaw = fetchWithRetry($apiClient, 'admin/networking/routers', ['limit' => 5000], 4, 10);
 if (is_array($routersRaw) && !isset($routersRaw['error'])) {
     foreach ($routersRaw as $router) {
         if (isset($router['id'])) {
@@ -96,9 +66,32 @@ $customerSearchParams = [
     'limit' => 50000,
 ];
 
+// --- Fetch all customer-info records (contains contact_person for business customers) ---
+$contactPersonMap = [];
+$customerInfoRaw = fetchWithRetry($apiClient, 'admin/customers/customer-info', ['limit' => 50000], 4, 30);
+if (is_array($customerInfoRaw) && !isset($customerInfoRaw['error'])) {
+    foreach ($customerInfoRaw as $info) {
+        $cp = trim($info['contact_person'] ?? '');
+        if ($cp !== '') {
+            $contactPersonMap[$info['customer_id']] = $cp;
+        }
+    }
+}
+if (!$isSilent) echo "Loaded " . count($contactPersonMap) . " contact persons.\n";
+
 // --- STEP 1: Fetch all customers (up to limit) with retry logic ---
-$customers = fetchWithRetry($apiClient, 'admin/customers/customer', $customerSearchParams, 3, 60);
+$customers = fetchWithRetry($apiClient, 'admin/customers/customer', $customerSearchParams, 4, 30);
 $activeServicesData = [];
+
+// Load existing data store and index by customer_id for O(1) carry-forward
+$previousData = readJsonStore(DATA_STORE_PATH, []);
+$prevByCustomerId = [];
+foreach ($previousData as $prevIp => $prevEntry) {
+    $pCid = $prevEntry['customer_id'] ?? '';
+    if ($pCid !== '') {
+        $prevByCustomerId[$pCid][$prevIp] = $prevEntry;
+    }
+}
 
 // 3. Process data
 if ($customers) {
@@ -139,6 +132,7 @@ if ($customers) {
 				'customer_status'   => $customer['status'] ?? 'N/A',
 				'customer_phone'    => $customer['phone'] ?? '',
 				'customer_email'    => $customer['email'] ?? '',
+				'contact_person'    => $contactPersonMap[$customer['id']] ?? '',
 				
 				// **FIXED FALLBACK EXTRACTION:**
 				'customer_address_fallback' => $fullAddress, 
@@ -163,9 +157,27 @@ if ($customers) {
             
             // --- STEP 2: Retrieve services for the specific customer with retry logic ---
             if (isset($customer['id'])) {
-                $services = fetchWithRetry($apiClient, 'admin/customers/customer/' . $customer['id'] . '/internet-services', [], 3, 60);
+                $services = fetchWithRetry($apiClient, 'admin/customers/customer/' . $customer['id'] . '/internet-services');
                 
-                foreach ($services ?? [] as $service) {
+                // If fetch failed, carry forward any previous entries for this customer
+                if ($services === false) {
+                    $carriedCount = 0;
+                    foreach ($prevByCustomerId[$customer['id']] ?? [] as $prevIp => $prevEntry) {
+                        if (isset($activeServicesData[$prevIp]) && ($activeServicesData[$prevIp]['service_status'] ?? '') === 'active' && ($prevEntry['service_status'] ?? '') !== 'active') {
+                            continue;
+                        }
+                        $activeServicesData[$prevIp] = $prevEntry;
+                        $activeServicesData[$prevIp]['contact_person'] = $contactPersonMap[$customer['id']] ?? ($prevEntry['contact_person'] ?? '');
+                        $serviceCount++;
+                        $carriedCount++;
+                    }
+                    if ($carriedCount > 0) {
+                        error_log("CRON WARNING: Carried forward {$carriedCount} service(s) for customer {$customer['id']} ({$customer['name']}) from previous data store.");
+                    }
+                    continue;
+                }
+                
+                foreach ($services as $service) {
                     $ipv4 = trim($service['ipv4'] ?? ''); 
                     $serviceStatus = $service['status'] ?? '';
                     
@@ -185,20 +197,26 @@ if ($customers) {
                         $serviceLongitude = (float)($coordinates[1] ?? $customerData['customer_lng_fallback']);
                         
                         if (filter_var($ipv4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                            
+
                             $serviceCount++;
 
                             $serviceData = [
                                 'service_status'    => $serviceStatus,
                                 'service_id'        => $service['id'] ?? '',
                                 'service_ipv4'      => $ipv4,
-                                'service_address'   => $serviceAddress, 
-                                'service_latitude'  => $serviceLatitude,  
-                                'service_longitude' => $serviceLongitude, 
+                                'service_address'   => $serviceAddress,
+                                'service_latitude'  => $serviceLatitude,
+                                'service_longitude' => $serviceLongitude,
                                 'service_description' => $service['description'] ?? '',
                                 'router_name'       => $routerMap[$service['router_id'] ?? 0] ?? 'Unknown',
+                                'mac'               => $service['mac'] ?? '',
                             ];
                             
+                            // Prefer active service over stopped if both share an IPv4
+                            if (isset($activeServicesData[$ipv4]) && ($activeServicesData[$ipv4]['service_status'] ?? '') === 'active' && $serviceStatus !== 'active') {
+                                continue;
+                            }
+
                             // Merge Customer Data, Service Data, and Custom Attributes
                             $activeServicesData[$ipv4] = array_merge($customerData, $serviceData, $customAttrs);
                             
@@ -216,43 +234,14 @@ if ($customers) {
     error_log("CRON ERROR: Failed to retrieve customer data from Splynx. Check API key/secret and URL in config.php.");
 }
 
-// ======================================================
-// DEBUG BLOCK: Output details for the first processed customer/service and EXIT.
-// REMOVE THIS BLOCK BEFORE DEPLOYING!
-// ======================================================
-//if (!empty($activeServicesData)) {
-    // Get the data for the very first IP found
-    //$firstServiceData = reset($activeServicesData);
-    
-    // Find the raw customer data object for the raw attributes dump
-	/*
-    &$customerID = $firstServiceData['customer_id'] ?? null;
-    $rawCustomer = current(array_filter($customers, fn($c) => ($c['id'] ?? '') == $customerID));
-    $rawAttributes = $rawCustomer['additional_attributes'] ?? [];
 
-    echo "\n======================================================\n";
-    echo "DEBUG OUTPUT: FIRST SERVICE DATA (NO FILE SAVED)\n";
-    echo "======================================================\n";
-    echo "Total Services Processed: " . count($activeServicesData) . "\n";
-    echo "--- FINAL MERGED DATA for IP: " . ($firstServiceData['service_ipv4'] ?? 'N/A') . " ---\n";
-    print_r($firstServiceData);
-    
-    echo "\n--- RAW SPYLNX ATTRIBUTES FOR CUSTOMER ID " . ($customerID ?? 'N/A') . " ---\n";
-    print_r($rawAttributes);
-    echo "======================================================\n\n";
-    exit(0); 
-	}
-	*/
-// ======================================================
 
-// 4. Save the compiled IP data as JSON to shared memory
+// 4. Save the compiled IP data atomically as JSON to shared memory
 if (!empty($activeServicesData)) {
     $finalCount = count($activeServicesData);
     $logMessage = "Splynx data updated at " . DATA_STORE_PATH . " with " . $finalCount . " services.";
-    
-    $json = json_encode($activeServicesData, JSON_PRETTY_PRINT);
 
-    if (file_put_contents(DATA_STORE_PATH, $json) === false) {
+    if (!atomicWriteJson(DATA_STORE_PATH, $activeServicesData)) {
         error_log("CRON ERROR: Could not write data to " . DATA_STORE_PATH);
     } else {
         if (!$isSilent) {

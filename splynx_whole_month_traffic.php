@@ -18,73 +18,21 @@
 // $splynxBaseUrl = 'https://your.splynx.url/api/2.0';
 // $apiKey = 'your_splynx_api_key';
 // $apiSecret = 'your_splynx_api_secret';
-require_once 'config.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/SplynxApiClient.php';
 
-/**
- * Splynx API Client Class
- *
- * This class provides a basic wrapper for interacting with the Splynx API.
- * It uses Basic Authentication for API requests.
- */
-class SplynxApiClient
+$isSilent = true;
+
+function clampedBillingDate(DateTime $ref, int $billingDay, int $monthOffset = 0): DateTime
 {
-    private $apiUrl;
-    private $apiKey;
-    private $apiSecret;
-
-    /**
-     * Constructor
-     *
-     * @param string $apiUrl The base URL of your Splynx instance.
-     * @param string $apiKey Your Splynx API Key.
-     * @param string $apiSecret Your Splynx API Secret.
-     */
-    public function __construct($apiUrl, $apiKey, $apiSecret)
-    {
-        $this->apiUrl = rtrim($apiUrl, '/');
-        $this->apiKey = $apiKey;
-        $this->apiSecret = $apiSecret;
+    $dt = clone $ref;
+    $dt->setDate((int)$dt->format('Y'), (int)$dt->format('m'), 1);
+    if ($monthOffset !== 0) {
+        $dt->modify(($monthOffset > 0 ? '+' : '') . $monthOffset . ' month');
     }
-
-    /**
-     * Makes a GET request to the Splynx API using Basic Authentication.
-     *
-     * @param string $path The API endpoint path.
-     * @param array $params Optional query parameters.
-     * @return array|null The decoded JSON response, or null on error.
-     */
-    public function get($path, $params = [])
-    {
-        $queryString = http_build_query($params);
-
-        $fullUrl = $this->apiUrl . '/' . ltrim($path, '/') . ($queryString ? '?' . $queryString : '');
-
-        // Construct the Basic Authentication header
-        $authHeader = 'Basic ' . base64_encode($this->apiKey . ':' . $this->apiSecret);
-
-        $ch = curl_init($fullUrl);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, [
-            'Authorization: ' . $authHeader,
-            'Accept: application/json'
-        ]);
-        curl_setopt($ch, CURLOPT_USERAGENT, 'Splynx-API-Client');
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($httpCode === 200) {
-            return json_decode($response, true);
-        } else if (($httpCode === 404 && strpos($path, 'customer-traffic-counter') !== false) || strpos($path, 'tariffs/internet') !== false) {
-            // Special case for the traffic counter and tariff endpoints, which may return 404.
-            // We want to handle this gracefully by returning an empty array or null, and not displaying an error.
-            return [];
-        } else {
-            // Echoing errors for CLI output for all other non-200 responses
-            return null;
-        }
-    }
+    $maxDay = (int)$dt->format('t');
+    $dt->setDate((int)$dt->format('Y'), (int)$dt->format('m'), min(max(1, $billingDay), $maxDay));
+    return $dt;
 }
 
 // Parse command line arguments
@@ -118,9 +66,48 @@ if ($customerLimit) {
 echo "\n";
 
 $splynx = new SplynxApiClient($splynxBaseUrl, $apiKey, $apiSecret);
+$splynx->setRequestTimeout(120);
 
-// Fetch all customers, without filtering by status
-$customers = $splynx->get('admin/customers/customer');
+// Fetch all customers with pagination and seen-ID dedupe
+$customers = [];
+$seenCustIds = [];
+$custPageSize = 5000;
+$custOffset = 0;
+$custFetchFailed = false;
+while (true) {
+    $batch = $splynx->getWithRetry('admin/customers/customer', ['limit' => $custPageSize, 'offset' => $custOffset], 4, 10);
+    if ($batch === false || !is_array($batch) || isset($batch['error'])) {
+        if ($custOffset === 0) {
+            $custFetchFailed = true;
+        } else {
+            fwrite(STDERR, "WARNING: Customer pagination stopped early at offset {$custOffset}; report may be partial.\n");
+        }
+        break;
+    }
+    if (empty($batch)) {
+        break;
+    }
+    $added = 0;
+    foreach ($batch as $c) {
+        $cid = $c['id'] ?? null;
+        if ($cid === null || isset($seenCustIds[$cid])) {
+            break 2;
+        }
+        $seenCustIds[$cid] = true;
+        $customers[] = $c;
+        $added++;
+        if ($customerLimit && count($customers) >= $customerLimit) {
+            break 2;
+        }
+    }
+    if (count($batch) < $custPageSize || $added === 0) {
+        break;
+    }
+    $custOffset += $custPageSize;
+}
+
+$tariffCache = [];
+$routerCache = [];
 
 if ($customers !== null && !empty($customers)) {
     if ($customerLimit) {
@@ -146,7 +133,7 @@ $csvHeader = [
 ];
 fputcsv($csvFile, $csvHeader);
 
-if ($customers !== null) {
+if (!$custFetchFailed) {
     if (!empty($customers)) {
         $totalCustomers = count($customers);
         $customersProcessed = 0;
@@ -156,38 +143,35 @@ if ($customers !== null) {
                 $customersProcessed++;
                 echo "  [{$customersProcessed}/{$totalCustomers}] Customer #{$customer['id']}: " . ($customer['name'] ?? 'Unknown') . "\n";
                 $serviceEndpoint = 'admin/customers/customer/' . $customer['id'] . '/internet-services';
-                $internetServices = $splynx->get($serviceEndpoint);
+                $internetServices = $splynx->getWithRetry($serviceEndpoint, [], 3, 5);
 
-                if ($internetServices !== null && !empty($internetServices)) {
+                if (is_array($internetServices) && !empty($internetServices)) {
                     foreach ($internetServices as $service) {
-                        $serviceStartDate = isset($service['start_date']) ? new DateTime($service['start_date']) : null;
+                        $serviceStartDate = null;
+                        if (!empty($service['start_date']) && $service['start_date'] !== '-0001-11-30' && $service['start_date'] !== '0000-00-00') {
+                            $serviceStartDate = new DateTime($service['start_date']);
+                        }
                         
                         // Handle the case where the end_date is an empty string or the invalid dates from the API
                         $serviceEndDate = null;
-                        if (isset($service['end_date']) && !empty($service['end_date']) && $service['end_date'] !== '-0001-11-30' && $service['end_date'] !== '0000-00-00') {
+                        if (!empty($service['end_date']) && $service['end_date'] !== '-0001-11-30' && $service['end_date'] !== '0000-00-00') {
                             $serviceEndDate = new DateTime($service['end_date']);
                         }
                         
                         if ($serviceStartDate !== null) {
                             $billingDay = (int) $serviceStartDate->format('d');
                             
-                            // Calculate the billing period start date for the current month
-                            $currentBillingPeriodStart = clone $endDate;
-                            $currentBillingPeriodStart->setDate($currentBillingPeriodStart->format('Y'), $currentBillingPeriodStart->format('m'), $billingDay);
-                            
-                            // If the end date is before the billing day of the current month,
-                            // the current billing period must have started in the previous month.
+                            // Clamp billing day to each month's length (avoids 29/30/31 overflow)
+                            $currentBillingPeriodStart = clampedBillingDate($endDate, $billingDay, 0);
                             if ($endDate < $currentBillingPeriodStart) {
-                                $currentBillingPeriodStart->modify('-1 month');
-                                $currentBillingPeriodStart->setDate($currentBillingPeriodStart->format('Y'), $currentBillingPeriodStart->format('m'), $billingDay);
+                                $currentBillingPeriodStart = clampedBillingDate($endDate, $billingDay, -1);
                             }
                             
                             // Calculate the previous full billing cycle for traffic stats
                             $statsPeriodEnd = clone $currentBillingPeriodStart;
                             $statsPeriodEnd->modify('-1 day');
                             
-                            $statsPeriodStart = clone $statsPeriodEnd;
-                            $statsPeriodStart->modify('-1 month +1 day');
+                            $statsPeriodStart = clampedBillingDate($currentBillingPeriodStart, $billingDay, -1);
 
                             // Check if the service's lifetime overlaps with the period we are gathering stats for
                             $serviceIsRelevant = false;
@@ -210,29 +194,29 @@ if ($customers !== null) {
                                 $planName = 'N/A';
                                 $routerTitle = 'N/A';
 
-                                // Fetch Internet Plan details
+                                // Fetch Internet Plan details (cached)
                                 if (isset($service['tariff_id'])) {
-                                    $tariffEndpoint = 'admin/tariffs/internet/' . $service['tariff_id'];
-                                    $tariffDetails = $splynx->get($tariffEndpoint);
-                                    if ($tariffDetails !== null && !empty($tariffDetails)) {
-                                        $planName = $tariffDetails['title'] ?? 'Plan no longer available';
-                                    } else {
-                                        $planName = 'Plan no longer available';
+                                    $tid = $service['tariff_id'];
+                                    if (!array_key_exists($tid, $tariffCache)) {
+                                        $td = $splynx->getWithRetry('admin/tariffs/internet/' . $tid, [], 2, 3);
+                                        $tariffCache[$tid] = (is_array($td) && !empty($td['title'])) ? $td['title'] : 'Plan no longer available';
                                     }
+                                    $planName = $tariffCache[$tid];
                                 }
                                 
-                                // Fetch Router details
+                                // Fetch Router details (cached)
                                 if (isset($service['router_id'])) {
-                                    $routerEndpoint = 'admin/networking/routers/' . $service['router_id'];
-                                    $routerDetails = $splynx->get($routerEndpoint);
-                                    if ($routerDetails !== null && !empty($routerDetails)) {
-                                        $routerTitle = $routerDetails[ 'title'] ?? 'N/A';
+                                    $rid = $service['router_id'];
+                                    if (!array_key_exists($rid, $routerCache)) {
+                                        $rd = $splynx->getWithRetry('admin/networking/routers/' . $rid, [], 2, 3);
+                                        $routerCache[$rid] = (is_array($rd) && !empty($rd['title'])) ? $rd['title'] : 'N/A';
                                     }
+                                    $routerTitle = $routerCache[$rid];
                                 }
 
                                 // Fetch address information from the geo-internet-service endpoint
                                 $geoServiceEndpoint = 'admin/customers/customer/' . $customer['id'] . '/geo-internet-service--' . $service['id'];
-                                $geoService = $splynx->get($geoServiceEndpoint);
+                                $geoService = $splynx->getWithRetry($geoServiceEndpoint, [], 2, 3);
 
                                 $installStreetDisplay = 'N/A';
                                 $installTownDisplay = 'N/A';
@@ -259,21 +243,44 @@ if ($customers !== null) {
                                 $totalUploadBytes = 0;
                                 $totalDownloadBytes = 0;
                                 
-                                // Use API BETWEEN date filter to only fetch relevant traffic data
-                                $trafficParams = [
-                                    'main_attributes' => [
-                                        'service_id' => $service['id'],
-                                        'date' => ['BETWEEN', $statsPeriodStart->format('Y-m-d'), $statsPeriodEnd->format('Y-m-d')],
-                                    ]
-                                ];
-                                $trafficCounters = $splynx->get('admin/customers/customer-traffic-counter', $trafficParams);
-                                
-                                if ($trafficCounters !== null && !empty($trafficCounters)) {
+                                // Use API BETWEEN date filter with pagination to fetch all relevant traffic counters
+                                $tcPageSize = 5000;
+                                $tcOffset = 0;
+                                $tcCount = 0;
+                                $seenCounterKeys = [];
+                                while (true) {
+                                    $trafficParams = [
+                                        'main_attributes' => [
+                                            'service_id' => $service['id'],
+                                            'date' => ['BETWEEN', $statsPeriodStart->format('Y-m-d'), $statsPeriodEnd->format('Y-m-d')],
+                                        ],
+                                        'limit' => $tcPageSize,
+                                        'offset' => $tcOffset,
+                                    ];
+                                    $trafficCounters = $splynx->getWithRetry('admin/customers/customer-traffic-counter', $trafficParams, 3, 5);
+                                    if (!is_array($trafficCounters) || empty($trafficCounters)) {
+                                        break;
+                                    }
+                                    $pageAdded = 0;
                                     foreach ($trafficCounters as $counter) {
+                                        $cKey = ($counter['date'] ?? '') . '|' . ($counter['service_id'] ?? '') . '|' . ($counter['up'] ?? '') . '|' . ($counter['down'] ?? '');
+                                        if (isset($seenCounterKeys[$cKey])) {
+                                            break 2;
+                                        }
+                                        $seenCounterKeys[$cKey] = true;
                                         $totalUploadBytes += $counter['up'] ?? 0;
                                         $totalDownloadBytes += $counter['down'] ?? 0;
+                                        $tcCount++;
+                                        $pageAdded++;
                                     }
-                                    echo "    Service #{$service['id']}: " . count($trafficCounters) . " counters for period " . $statsPeriodStart->format('Y-m-d') . " to " . $statsPeriodEnd->format('Y-m-d') . "\n";
+                                    if (count($trafficCounters) < $tcPageSize || $pageAdded === 0) {
+                                        break;
+                                    }
+                                    $tcOffset += $tcPageSize;
+                                }
+
+                                if ($tcCount > 0) {
+                                    echo "    Service #{$service['id']}: {$tcCount} counters for period " . $statsPeriodStart->format('Y-m-d') . " to " . $statsPeriodEnd->format('Y-m-d') . "\n";
                                 } else {
                                     echo "    Service #{$service['id']}: No traffic data for period\n";
                                 }

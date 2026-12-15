@@ -65,7 +65,7 @@
         const formatDateTime = (dateStr) => {
             if (!dateStr) return '';
             
-            const date = new Date(dateStr);
+            const date = new Date(String(dateStr).replace(' ', 'T'));
             if (isNaN(date.getTime())) return dateStr; // Return original if invalid
             
             // Get day with ordinal suffix (1st, 2nd, 3rd, 4th, etc.)
@@ -132,7 +132,7 @@
                     timestampHtml = `<div class="text-xs mt-1 opacity-75">Data last updated: ${htmlEncode(formattedDate)}</div>`;
                 }
                 
-                messageArea.innerHTML = `<div class="p-3 border rounded-lg ${colorClass}">${message}${timestampHtml}</div>`;
+                messageArea.innerHTML = `<div class="p-3 border rounded-lg ${colorClass}">${htmlEncode(message)}${timestampHtml}</div>`;
                 
                 // Only hide the results container if instructed
                 if (hideResults) {
@@ -158,12 +158,23 @@
                     // 🎯 NEW FIELD ADDED HERE
                     { label: 'Service Description', key: 'service_description' },
                     { label: 'IPv4 Address', key: 'service_ipv4' },
+                    { label: 'Router', key: 'router_name' },
+                    { label: 'MAC Address', key: 'mac' },
                     { label: 'Address', key: 'service_address' },
                     { label: 'Latitude (N/S)', key: 'service_latitude' },
                     { label: 'Longitude (E/W)', key: 'service_longitude' },
                     { label: 'Contact 2 Name', key: 'contact_2_name' },
                     { label: 'Contact 2 Phone', key: 'contact_2_phone' },
+                    { label: 'Open Tickets', key: '_open_tickets_summary' },
+                    { label: 'Open Tasks', key: '_open_tasks_summary' },
                 ];
+
+                data._open_tickets_summary = (data.open_tickets && data.open_tickets.length)
+                    ? data.open_tickets.map(t => `#${t.ticket_id}: ${t.subject || 'No Subject'}`).join(' | ')
+                    : 'None';
+                data._open_tasks_summary = (data.open_tasks && data.open_tasks.length)
+                    ? data.open_tasks.map(t => `#${t.task_id}: ${t.title || 'Untitled Task'}`).join(' | ')
+                    : 'None';
 
                 const listItems = fields.map(field => {
                     // Extract raw value, default to 'N/A'
@@ -217,9 +228,10 @@
             const handleLookup = async () => {
                 const ipv4 = ipv4Input.value.trim();
                 
-                // Basic IP validation
+                // Strict IPv4 validation (0-255 per octet)
                 const ipPattern = /^(\d{1,3}\.){3}\d{1,3}$/;
-                if (!ipPattern.test(ipv4)) {
+                const octetsValid = ipPattern.test(ipv4) && ipv4.split('.').every(o => Number(o) >= 0 && Number(o) <= 255);
+                if (!octetsValid) {
                     displayMessage('Please enter a valid IPv4 address format.', 'error');
                     return;
                 }
@@ -257,6 +269,14 @@
                     handleLookup();
                 }
             });
+
+            // Support ?ipv4=... deep link
+            const urlParams = new URLSearchParams(window.location.search);
+            const initialIp = urlParams.get('ipv4');
+            if (initialIp) {
+                ipv4Input.value = initialIp.trim();
+                handleLookup();
+            }
         });
     </script>
 </body>

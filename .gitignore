@@ -2,3 +2,8 @@ config.php
 config.php.bak
 *.bak
 .vscode/
+tests/
+all_code_context.txt
+*.ps1
+payload.xml
+

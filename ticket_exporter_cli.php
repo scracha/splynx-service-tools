@@ -4,11 +4,10 @@
  * Optimized for: Correct Status Mapping and Navigation Links
  */
 
-require_once 'config.php';
-require_once 'SplynxApiClient.php';
-require_once 'customer_cache.php';
-
-const TICKET_STORE_PATH = '/dev/shm/splynx_open_tickets.json';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
+require_once __DIR__ . '/SplynxApiClient.php';
+require_once __DIR__ . '/customer_cache.php';
 
 global $splynxBaseUrl, $apiKey, $apiSecret;
 global $splynxCustomerURL;
@@ -21,7 +20,7 @@ $apiClient = new SplynxApiClient($splynxBaseUrl, $apiKey, $apiSecret);
 if (!file_exists(DATA_STORE_PATH)) {
     die("Error: Service data store not found. Run your service exporter first.\n");
 }
-$rawServiceData = json_decode(file_get_contents(DATA_STORE_PATH), true);
+$rawServiceData = readJsonStore(DATA_STORE_PATH, []);
 $servicesById = [];
 $servicesByCustomer = [];
 
@@ -36,12 +35,15 @@ foreach ($rawServiceData as $service) {
 }
 
 // --- 2. FETCH REFERENCE DATA ---
+$fetchError = false;
 
 // A. Administrators
 echo "Fetching Administrators...\n";
-$adminsRaw = $apiClient->get('admin/administration/administrators', []);
+$adminsRaw = $apiClient->getWithRetry('admin/administration/administrators', [], 3, 5);
 $adminMap = [0 => 'Unassigned']; 
-if (is_array($adminsRaw) && !isset($adminsRaw['error'])) {
+if ($adminsRaw === false) {
+    $fetchError = true;
+} elseif (is_array($adminsRaw) && !isset($adminsRaw['error'])) {
     foreach ($adminsRaw as $admin) {
         if (isset($admin['id'])) {
             $adminMap[$admin['id']] = !empty($admin['name']) ? $admin['name'] : $admin['login'];
@@ -51,9 +53,11 @@ if (is_array($adminsRaw) && !isset($adminsRaw['error'])) {
 
 // B. Ticket Statuses (Using title_for_agent for NOC clarity)
 echo "Fetching Statuses...\n";
-$statusesRaw = $apiClient->get('admin/support/tickets-statuses', []);
+$statusesRaw = $apiClient->getWithRetry('admin/support/tickets-statuses', [], 3, 5);
 $statusMap = [];
-if (is_array($statusesRaw) && !isset($statusesRaw['error'])) {
+if ($statusesRaw === false) {
+    $fetchError = true;
+} elseif (is_array($statusesRaw) && !isset($statusesRaw['error'])) {
     foreach ($statusesRaw as $status) {
         if (isset($status['id'])) {
             $label = $status['title_for_agent'] ?? ($status['title'] ?? ($status['name'] ?? 'Status ' . $status['id']));
@@ -64,9 +68,11 @@ if (is_array($statusesRaw) && !isset($statusesRaw['error'])) {
 
 // C. Ticket Types
 echo "Fetching Types...\n";
-$typesRaw = $apiClient->get('admin/support/tickets-types', []);
+$typesRaw = $apiClient->getWithRetry('admin/support/tickets-types', [], 3, 5);
 $typeMap = [];
-if (is_array($typesRaw) && !isset($typesRaw['error'])) {
+if ($typesRaw === false) {
+    $fetchError = true;
+} elseif (is_array($typesRaw) && !isset($typesRaw['error'])) {
     foreach ($typesRaw as $type) {
         if (isset($type['id'])) {
             $typeMap[$type['id']] = $type['title'] ?? ($type['name'] ?? 'General');
@@ -78,21 +84,27 @@ if (is_array($typesRaw) && !isset($typesRaw['error'])) {
 $openTickets = [];
 $seenTicketIds = []; 
 $pageSize = 500; 
-$fetching = true;
-$currentOffset = 0; 
+$fetching = !$fetchError;
+$currentOffset = 0;
+$pageIndex = 0;
 
 echo "Processing Active Tickets...\n";
 
 while ($fetching) {
-    $tickets = $apiClient->get('admin/support/tickets', ['limit' => $pageSize, 'offset' => $currentOffset]);
+    $tickets = $apiClient->getWithRetry('admin/support/tickets', ['limit' => $pageSize, 'offset' => $currentOffset], 4, 5);
 
-    if ($tickets && is_array($tickets) && !isset($tickets['error']) && count($tickets) > 0) {
+    if ($tickets === false || !is_array($tickets) || isset($tickets['error'])) {
+        $fetchError = true;
+        break;
+    }
+
+    if (count($tickets) > 0) {
         foreach ($tickets as $ticket) {
             $id = $ticket['id'] ?? null;
-            if ($id === null || in_array($id, $seenTicketIds)) {
+            if ($id === null || isset($seenTicketIds[$id])) {
                 $fetching = false; break; 
             }
-            $seenTicketIds[] = $id;
+            $seenTicketIds[$id] = true;
 
             // Exclusion Filter: Skip Trash/Closed
             if (($ticket['trash'] ?? 0) != 1 && ($ticket['closed'] ?? 0) != 1) {
@@ -164,10 +176,24 @@ while ($fetching) {
         }
         if (count($tickets) < $pageSize) $fetching = false;
         $currentOffset += $pageSize;
-    } else { $fetching = false; }
+        $pageIndex++;
+    } else {
+        // 404 = endpoint problem; 200 + [] = genuinely zero open tickets
+        if ($pageIndex === 0 && $apiClient->getLastHttpCode() === 404) {
+            $fetchError = true;
+        }
+        $fetching = false;
+    }
 }
 
-file_put_contents(TICKET_STORE_PATH, json_encode($openTickets, JSON_PRETTY_PRINT));
-@chmod(TICKET_STORE_PATH, 0666); // Add this line
+if ($fetchError) {
+    fwrite(STDERR, "ERROR: Ticket fetch failed or returned empty/404 first page; preserving existing " . TICKET_STORE_PATH . "\n");
+    exit(1);
+}
+
+if (!atomicWriteJson(TICKET_STORE_PATH, $openTickets)) {
+    fwrite(STDERR, "ERROR: Failed to write ticket store to " . TICKET_STORE_PATH . "\n");
+    exit(1);
+}
 echo "SUCCESS: Stored " . count($openTickets) . " tickets with linking data.\n";
 

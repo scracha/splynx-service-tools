@@ -51,10 +51,12 @@ const CUSTOM_ATTRIBUTES = [
     '2ndcontactphone' => 'contact_2_phone'
 ];
 
-// --- Daemon/Service Settings ---
-const UPDATE_TIME_HOUR = 1;
-
-// Path to the shared memory file (fast, in-memory access)
-const DATA_STORE_PATH = '/dev/shm/splynx_active_services.json';
+// Paths to shared memory files (fast, in-memory access)
+const DATA_STORE_PATH     = '/dev/shm/splynx_active_services.json';
+const TICKET_STORE_PATH   = '/dev/shm/splynx_open_tickets.json';
+const TASK_STORE_PATH     = '/dev/shm/splynx_open_tasks.json';
+const CUSTOMER_CACHE_PATH = '/dev/shm/splynx_customer_cache.json';
+const EMAIL_LOOKUP_PATH   = '/dev/shm/splynx_email_lookup.json';
+const GEOCODE_CACHE_PATH  = '/dev/shm/splynx_geocode_cache.json';
 
 ?>

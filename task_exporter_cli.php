@@ -4,11 +4,10 @@
  * Fetches open tasks from Splynx and stores them for the map dashboard.
  */
 
-require_once 'config.php';
-require_once 'SplynxApiClient.php';
-require_once 'customer_cache.php';
-
-const TASK_STORE_PATH = '/dev/shm/splynx_open_tasks.json';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
+require_once __DIR__ . '/SplynxApiClient.php';
+require_once __DIR__ . '/customer_cache.php';
 
 global $splynxBaseUrl, $apiKey, $apiSecret, $splynxCustomerURL;
 global $defaultLat, $defaultLng, $geoBoundary, $googleApiKey, $geocodeRegion;
@@ -19,7 +18,7 @@ $apiClient = new SplynxApiClient($splynxBaseUrl, $apiKey, $apiSecret);
 if (!file_exists(DATA_STORE_PATH)) {
     die("Error: Service data store not found. Run your service exporter first.\n");
 }
-$rawServiceData = json_decode(file_get_contents(DATA_STORE_PATH), true);
+$rawServiceData = readJsonStore(DATA_STORE_PATH, []);
 $servicesById = [];
 $servicesByCustomer = [];
 foreach ($rawServiceData as $service) {
@@ -33,12 +32,15 @@ foreach ($rawServiceData as $service) {
 }
 
 // --- 2. FETCH REFERENCE DATA ---
+$fetchError = false;
 
 // A. Administrators
 echo "Fetching Administrators...\n";
-$adminsRaw = $apiClient->get('admin/administration/administrators', []);
+$adminsRaw = $apiClient->getWithRetry('admin/administration/administrators', [], 3, 5);
 $adminMap = [0 => 'Unassigned'];
-if (is_array($adminsRaw) && !isset($adminsRaw['error'])) {
+if ($adminsRaw === false) {
+    $fetchError = true;
+} elseif (is_array($adminsRaw) && !isset($adminsRaw['error'])) {
     foreach ($adminsRaw as $admin) {
         if (isset($admin['id'])) {
             $adminMap[$admin['id']] = !empty($admin['name']) ? $admin['name'] : $admin['login'];
@@ -49,54 +51,66 @@ if (is_array($adminsRaw) && !isset($adminsRaw['error'])) {
 // B. Projects
 echo "Fetching Projects...\n";
 $projectMap = [0 => 'No Project'];
-try {
-    $projectsRaw = $apiClient->get('admin/scheduling/projects', []);
-    if (is_array($projectsRaw) && !isset($projectsRaw['error'])) {
-        foreach ($projectsRaw as $proj) {
-            if (isset($proj['id'])) {
-                $projectMap[$proj['id']] = $proj['title'] ?? $proj['name'] ?? 'Project ' . $proj['id'];
-            }
+$projectsRaw = $apiClient->getWithRetry('admin/scheduling/projects', [], 3, 5);
+if ($projectsRaw === false) {
+    $code = $apiClient->getLastHttpCode();
+    if ($code === 0 || $code === 429 || $code >= 500) {
+        $fetchError = true;
+    } else {
+        echo "WARNING: Projects endpoint not accessible (HTTP {$code}). Project IDs will be shown as-is.\n";
+    }
+} elseif (is_array($projectsRaw) && !isset($projectsRaw['error'])) {
+    foreach ($projectsRaw as $proj) {
+        if (isset($proj['id'])) {
+            $projectMap[$proj['id']] = $proj['title'] ?? $proj['name'] ?? 'Project ' . $proj['id'];
         }
     }
-} catch (Exception $e) {
-    echo "WARNING: Projects endpoint not accessible. Project IDs will be shown as-is.\n";
 }
 
 // C. Locations
 echo "Fetching Locations...\n";
 $locationMap = [0 => 'No Location'];
-try {
-    $locationsRaw = $apiClient->get('admin/administration/locations', []);
-    if (is_array($locationsRaw) && !isset($locationsRaw['error'])) {
-        foreach ($locationsRaw as $loc) {
-            if (isset($loc['id'])) {
-                $locationMap[$loc['id']] = $loc['name'] ?? $loc['title'] ?? 'Location ' . $loc['id'];
-            }
+$locationsRaw = $apiClient->getWithRetry('admin/administration/locations', [], 3, 5);
+if ($locationsRaw === false) {
+    $code = $apiClient->getLastHttpCode();
+    if ($code === 0 || $code === 429 || $code >= 500) {
+        $fetchError = true;
+    } else {
+        echo "WARNING: Locations endpoint not accessible (HTTP {$code}).\n";
+    }
+} elseif (is_array($locationsRaw) && !isset($locationsRaw['error'])) {
+    foreach ($locationsRaw as $loc) {
+        if (isset($loc['id'])) {
+            $locationMap[$loc['id']] = $loc['name'] ?? $loc['title'] ?? 'Location ' . $loc['id'];
         }
     }
-} catch (Exception $e) {
-    echo "WARNING: Locations endpoint not accessible.\n";
 }
 
 // --- 3. FETCH AND ENRICH TASKS ---
 $openTasks = [];
 $seenTaskIds = [];
 $pageSize = 500;
-$fetching = true;
+$fetching = !$fetchError;
 $currentOffset = 0;
+$pageIndex = 0;
 
 echo "Processing Tasks...\n";
 
 while ($fetching) {
-    $tasks = $apiClient->get('admin/scheduling/tasks', ['limit' => $pageSize, 'offset' => $currentOffset]);
+    $tasks = $apiClient->getWithRetry('admin/scheduling/tasks', ['limit' => $pageSize, 'offset' => $currentOffset], 4, 5);
 
-    if ($tasks && is_array($tasks) && !isset($tasks['error']) && count($tasks) > 0) {
+    if ($tasks === false || !is_array($tasks) || isset($tasks['error'])) {
+        $fetchError = true;
+        break;
+    }
+
+    if (count($tasks) > 0) {
         foreach ($tasks as $task) {
             $id = $task['id'] ?? null;
-            if ($id === null || in_array($id, $seenTaskIds)) {
+            if ($id === null || isset($seenTaskIds[$id])) {
                 $fetching = false; break;
             }
-            $seenTaskIds[] = $id;
+            $seenTaskIds[$id] = true;
 
             // Skip closed tasks
             if (($task['closed'] ?? 0) == 1) continue;
@@ -133,7 +147,11 @@ while ($fetching) {
 
             // Fallback: if no match (e.g. inactive customer), check cached customer data
             if (!$match && $customerId) {
-                $match = getCachedCustomer($customerId, $apiClient);
+                try {
+                    $match = getCachedCustomer($customerId, $apiClient);
+                } catch (Exception $e) {
+                    fwrite(STDERR, "WARNING: Failed to fetch customer {$customerId} for task #{$id}: " . $e->getMessage() . "\n");
+                }
             }
 
             if ($match) {
@@ -208,11 +226,25 @@ while ($fetching) {
         }
         if (count($tasks) < $pageSize) $fetching = false;
         $currentOffset += $pageSize;
-    } else { $fetching = false; }
+        $pageIndex++;
+    } else {
+        // 404 = endpoint problem; 200 + [] = genuinely zero open tasks
+        if ($pageIndex === 0 && $apiClient->getLastHttpCode() === 404) {
+            $fetchError = true;
+        }
+        $fetching = false;
+    }
 }
 
-file_put_contents(TASK_STORE_PATH, json_encode($openTasks, JSON_PRETTY_PRINT));
-@chmod(TASK_STORE_PATH, 0666); // Add this line
+if ($fetchError) {
+    fwrite(STDERR, "ERROR: Task fetch failed or returned empty/404 first page; preserving existing " . TASK_STORE_PATH . "\n");
+    exit(1);
+}
+
+if (!atomicWriteJson(TASK_STORE_PATH, $openTasks)) {
+    fwrite(STDERR, "ERROR: Failed to write task store to " . TASK_STORE_PATH . "\n");
+    exit(1);
+}
 echo "SUCCESS: Stored " . count($openTasks) . " open tasks.";
 
 if ($geocodeCount > 0) echo " Geocoded $geocodeCount addresses.";

@@ -3,7 +3,7 @@
 
 /**
  * Renders a Google Map centered on the given coordinates.
- * This function is included and called by migration_form.html.php
+ * Called by render_map.php.
  *
  * @param string $apiKey The Google Maps API Key.
  * @param float $lat The latitude coordinate.

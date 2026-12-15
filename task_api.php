@@ -4,11 +4,10 @@
  * Serves the pre-generated task data from shared memory.
  */
 
-require_once 'config.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/store_helpers.php';
 
 header('Content-Type: application/json');
-
-const TASK_STORE_PATH = '/dev/shm/splynx_open_tasks.json';
 
 if (!file_exists(TASK_STORE_PATH)) {
     http_response_code(503);

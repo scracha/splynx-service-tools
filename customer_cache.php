@@ -5,19 +5,17 @@
  * Avoids repeated API calls for customers not in the service data store.
  */
 
-const CUSTOMER_CACHE_PATH = '/dev/shm/splynx_customer_cache.json';
-const CUSTOMER_CACHE_TTL  = 2592000; // 30 days in seconds
+require_once __DIR__ . '/store_helpers.php';
+
+const CUSTOMER_CACHE_TTL     = 2592000; // 30 days in seconds
+const CUSTOMER_NEG_CACHE_TTL = 3600;    // 1 hour for 404/missing customers
 
 function loadCustomerCache() {
-    if (!file_exists(CUSTOMER_CACHE_PATH)) return [];
-    $data = json_decode(file_get_contents(CUSTOMER_CACHE_PATH), true);
-    return is_array($data) ? $data : [];
+    return readJsonStore(CUSTOMER_CACHE_PATH, []);
 }
 
 function saveCustomerCache($cache) {
-    file_put_contents(CUSTOMER_CACHE_PATH, json_encode($cache, JSON_PRETTY_PRINT));
-	// Set permissions so both root and www-data can read/write it
-    @chmod(CUSTOMER_CACHE_PATH, 0666);
+    atomicWriteJson(CUSTOMER_CACHE_PATH, $cache);
 }
 
 /**
@@ -29,14 +27,22 @@ function getCachedCustomer($customerId, $apiClient) {
     $key = (string)$customerId;
     $now = time();
 
-    // Check cache and TTL
-    if (isset($cache[$key]) && ($now - ($cache[$key]['_cached_at'] ?? 0)) < CUSTOMER_CACHE_TTL) {
-        return $cache[$key]['data'];
+    // Check cache and TTL (including negative cache entries)
+    if (isset($cache[$key])) {
+        if (!empty($cache[$key]['_not_found'])) {
+            if (($now - ($cache[$key]['_cached_at'] ?? 0)) < CUSTOMER_NEG_CACHE_TTL) {
+                return null;
+            }
+        } elseif (($now - ($cache[$key]['_cached_at'] ?? 0)) < CUSTOMER_CACHE_TTL) {
+            return $cache[$key]['data'];
+        }
     }
 
     // Cache miss or expired — fetch from API
     $custData = $apiClient->get('admin/customers/customer/' . $customerId, []);
     if (!$custData || !is_array($custData) || isset($custData['error'])) {
+        $cache[$key] = ['_cached_at' => $now, '_not_found' => true, 'data' => null];
+        saveCustomerCache($cache);
         return null;
     }
 
@@ -74,16 +80,44 @@ function getCachedCustomer($customerId, $apiClient) {
 }
 
 // --- SHARED GEOCODING HELPER ---
-$geocodeCache = [];
+$geocodeCache = null;
+$geocodeCacheDirty = false;
 $geocodeCount = 0;
 
+function initGeocodeCache() {
+    global $geocodeCache, $geocodeCacheDirty;
+    if ($geocodeCache !== null) return;
+    $geocodeCache = readJsonStore(GEOCODE_CACHE_PATH, []);
+    register_shutdown_function(function () {
+        global $geocodeCache, $geocodeCacheDirty;
+        if ($geocodeCacheDirty && is_array($geocodeCache)) {
+            // Merge with any concurrent writer and never persist null misses
+            $existing = readJsonStore(GEOCODE_CACHE_PATH, []);
+            $hits = array_filter($geocodeCache, fn($v) => $v !== null);
+            $merged = array_merge($existing, $hits);
+            atomicWriteJson(GEOCODE_CACHE_PATH, $merged);
+            $geocodeCacheDirty = false;
+        }
+    });
+}
+
 function geocodeAddress($address, $region = 'nz') {
-    global $googleApiKey, $geocodeCache, $geocodeCount;
+    global $googleApiKey, $geocodeCache, $geocodeCacheDirty, $geocodeCount;
 
-    if (empty($address) || $address === 'No address') return null;
-    if (isset($geocodeCache[$address])) return $geocodeCache[$address];
+    $address = trim((string)$address);
+    if ($address === '' || $address === 'No address') return null;
 
-    // Attempt 1: Nominatim (free, rate-limited to 1/sec)
+    // Direct coordinate string (e.g. "-40.975120, 175.753290")
+    if (preg_match('/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/', $address, $m)) {
+        return ['lat' => (float)$m[1], 'lng' => (float)$m[2]];
+    }
+
+    initGeocodeCache();
+    if (array_key_exists($address, $geocodeCache)) {
+        return $geocodeCache[$address];
+    }
+
+    // Attempt 1: Nominatim (free, rate-limited to 1/sec regardless of hit/miss)
     $url = 'https://nominatim.openstreetmap.org/search?' . http_build_query([
         'q' => $address . ', ' . strtoupper($region),
         'format' => 'json',
@@ -92,31 +126,34 @@ function geocodeAddress($address, $region = 'nz') {
     $opts = ['http' => ['header' => "User-Agent: SplynxExporter/1.0\r\n", 'timeout' => 5]];
     $ctx = stream_context_create($opts);
     $json = @file_get_contents($url, false, $ctx);
+    usleep(1100000); // Nominatim usage policy: max 1 req/sec (hits and misses)
     if ($json) {
         $results = json_decode($json, true);
         if (!empty($results[0]['lat']) && !empty($results[0]['lon'])) {
             $result = ['lat' => (float)$results[0]['lat'], 'lng' => (float)$results[0]['lon']];
             $geocodeCache[$address] = $result;
+            $geocodeCacheDirty = true;
             $geocodeCount++;
-            usleep(1100000); // Nominatim rate limit: 1 req/sec
             return $result;
         }
     }
 
-    // Attempt 2: Google Geocoding API
+    // Attempt 2: Google Geocoding API (with timeout)
     if (!empty($googleApiKey)) {
         $url = 'https://maps.googleapis.com/maps/api/geocode/json?' . http_build_query([
             'address' => $address,
             'region' => $region,
             'key' => $googleApiKey,
         ]);
-        $json = @file_get_contents($url);
+        $gCtx = stream_context_create(['http' => ['timeout' => 5]]);
+        $json = @file_get_contents($url, false, $gCtx);
         if ($json) {
             $data = json_decode($json, true);
             if (($data['status'] ?? '') === 'OK' && !empty($data['results'][0]['geometry']['location'])) {
                 $loc = $data['results'][0]['geometry']['location'];
                 $result = ['lat' => (float)$loc['lat'], 'lng' => (float)$loc['lng']];
                 $geocodeCache[$address] = $result;
+                $geocodeCacheDirty = true;
                 $geocodeCount++;
                 return $result;
             }
@@ -124,5 +161,6 @@ function geocodeAddress($address, $region = 'nz') {
     }
 
     $geocodeCache[$address] = null;
+    $geocodeCacheDirty = true;
     return null;
 }

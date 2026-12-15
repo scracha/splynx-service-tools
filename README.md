@@ -11,7 +11,7 @@ A suite of ISP network operations tools built on top of the Splynx billing platf
 
 The foundation of all tools. A cron job exports customer and service data from Splynx into a shared-memory JSON file (`/dev/shm/splynx_active_services.json`) for sub-millisecond lookups without hitting the Splynx API.
 
-- **`splynx_exporter_cli.php`** — Cron job that pulls all customers and services from Splynx, geocodes addresses, and writes the data store
+- **`splynx_exporter_cli.php`** — Cron job that pulls all customers and services from Splynx, fetches `contact_person` from the bulk `/customer-info` endpoint, geocodes addresses, and writes the data store. Features exponential backoff retry for connection errors and carry-forward of previous data for any customers whose service fetch fails.
 - **`api.php`** — Single IP lookup endpoint (returns customer/service details for a given IPv4)
 - **`batch_lookup.php`** — Web UI for batch IP lookups with Google Maps plotting, CSV/KML export, and customer messaging
 - **`customer_cache.php`** — Caches customer data for IPs not in the main data store (inactive customers)
@@ -28,6 +28,9 @@ Displays all open Splynx tickets and tasks on an interactive Google Map with fil
 ### Customer Communication
 
 - **`message_customers.php`** — Send SMS/email to customers from batch lookup results
+  - SMS is sent via Splynx `send-documents` API (sends to the customer's registered phone only)
+  - Contact 2 phone numbers are parsed and displayed for reference (NZ mobile validation, landline detection)
+  - **TODO:** Integrate a 3rd party SMS gateway (Twilio, MessageMedia, ClickSend) to send SMS to arbitrary numbers including Contact 2 mobiles
 - **`send_email.php`** — Email sending endpoint via Splynx API
 - **`close_tickets_by_email.php`** — Auto-close tickets based on email patterns
 
@@ -43,6 +46,11 @@ Displays all open Splynx tickets and tasks on an interactive Google Map with fil
 
 ```
 Splynx API ──→ splynx_exporter_cli.php (cron, 2am daily)
+                        │
+                        ├── admin/customers/customer (bulk)
+                        ├── admin/customers/customer-info (contact_person)
+                        ├── admin/customers/customer/{id}/internet-services (per customer)
+                        └── admin/networking/routers
                         │
                         ▼
               /dev/shm/splynx_active_services.json
@@ -60,6 +68,12 @@ Splynx API ──→ ticket_exporter_cli.php (cron, every 15 min)
                         ▼
                   ticket_map.php (NOC Dispatch)
 ```
+
+### Exporter Resilience
+
+- **Exponential backoff**: Connection errors (SSL failures, timeouts, refused) are retried with doubling delays (10s→20s→40s→80s per customer, 30s→60s→120s→240s for bulk calls)
+- **Carry-forward**: If a customer's service fetch fails after all retries, their previous data store entries are preserved (never dropped)
+- **Bulk contact_person**: Fetched in one call via `admin/customers/customer-info` endpoint, merged by customer_id
 
 ## Requirements
 

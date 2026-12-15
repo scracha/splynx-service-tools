@@ -35,11 +35,13 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
         }
         /* Status styling */
         .status-blocked { color: #dc2626; font-weight: 600; } /* Red */
+        .status-inactive { color: #6b7280; font-weight: 600; } /* Grey */
         .status-stopped { color: #f59e0b; font-weight: 600; } /* Amber */
         .status-active { color: #10b981; font-weight: 600; } /* Green */
 
         /* Row background colors */
         .row-blocked { background-color: #fee2e2; } /* Light Red (Red-100) */
+        .row-inactive { background-color: #e5e7eb; } /* Light Grey (Gray-200) */
         .row-stopped { background-color: #fffbeb; } /* Light Yellow (Yellow-100) */
 
         /* Responsive table styling adjustments */
@@ -128,7 +130,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                         </svg>
-                        Batch Lookup
+                        <span id="lookup-button-text">Batch Lookup</span>
                     </button>
                     <button id="message-customers-button" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-lg transition duration-150 ease-in-out shadow-md" disabled>
                         <svg class="w-5 h-5 inline-block mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 00-2 2z"></path></svg>
@@ -154,6 +156,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
 
             <div id="results-section" class="mt-8">
                 <h2 class="text-2xl font-semibold text-gray-700 mb-4">Lookup Results (<span id="results-count">0</span> found)</h2>
+                <div id="not-found-banner" class="hidden mb-4 p-3 rounded-lg bg-gray-100 text-gray-700 text-sm border border-gray-200"></div>
 
                 <div class="overflow-x-auto rounded-lg border border-gray-200">
                     <table class="min-w-full divide-y divide-gray-200 responsive-table">
@@ -179,6 +182,12 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
         const SPLYX_ADMIN_URL = "<?php echo htmlspecialchars($splynxAdminUrl); ?>"; // New Admin URL
         
         // --- State management ---
+        const MAX_BATCH_IPS = 4096;
+        let rawLookupResults = []; // Stores all found services before client-side filtering
+        let notFoundIps = [];
+        let apiErrorIps = [];
+        let lastIpList = [];
+        let lastQueriedInput = null;
         let lookupResults = []; // Stores the successful lookup data (AFTER filtering)
         let map;
         let markers = [];
@@ -188,6 +197,8 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
         // --- DOM elements ---
         const ipListTextarea = document.getElementById('ip-list');
         const lookupButton = document.getElementById('lookup-button');
+        const lookupButtonText = document.getElementById('lookup-button-text');
+        const notFoundBanner = document.getElementById('not-found-banner');
         const messageCustomersButton = document.getElementById('message-customers-button');
         const downloadCsvButton = document.getElementById('download-csv-button');
         const downloadKmlButton = document.getElementById('download-kml-button');
@@ -216,8 +227,8 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             // Tickets/Tasks compact column (always shown after Email)
             { key: '_tickets_tasks', label: 'T/T', isVisible: true, isMobileHidden: true, isCustomRender: true },
             // Status (Conditional)
-            { key: 'customer_status', label: 'Customer Status', isVisible: false, isConditional: 'blocked', isMobileHidden: false }, 
-            { key: 'service_status', label: 'Service Status', isVisible: false, isConditional: 'stopped', isMobileHidden: false }, 
+            { key: 'customer_status', label: 'Customer Status', isVisible: true, isMobileHidden: false }, 
+            { key: 'service_status', label: 'Service Status', isVisible: true, isConditional: 'stopped', isMobileHidden: false }, 
             // Contact 2
             { key: 'contact_2_name', label: 'Contact 2', isVisible: true, isMobileHidden: true },
             { key: 'contact_2_phone', label: 'Phone 2', isVisible: true, isMobileHidden: true },            
@@ -251,13 +262,17 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
         /**
          * Displays a temporary message in the message container.
          */
+        const escapeHtml = (str) => String(str ?? '').replace(/[&<>"']/g, s => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[s]);
+
         const displayMessage = (message, type = 'info', isFatal = false) => {
-            let color = { info: 'bg-blue-100 text-blue-800', error: 'bg-red-100 text-red-800', success: 'bg-green-100 text-green-800' }[type];
-            messageContainer.innerHTML = `
-                <div class="p-3 rounded-lg font-medium ${color} ${isFatal ? 'shadow-xl' : ''}">
-                    ${message}
-                </div>
-            `;
+            let color = { info: 'bg-blue-100 text-blue-800', error: 'bg-red-100 text-red-800', success: 'bg-green-100 text-green-800' }[type] || 'bg-blue-100 text-blue-800';
+            messageContainer.innerHTML = '';
+            const box = document.createElement('div');
+            box.className = `p-3 rounded-lg font-medium ${color} ${isFatal ? 'shadow-xl' : ''}`;
+            box.textContent = String(message ?? '');
+            messageContainer.appendChild(box);
             if (!isFatal && type !== 'info') {
                 setTimeout(() => messageContainer.innerHTML = '', 7000);
             }
@@ -280,12 +295,15 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             const serviceStatus = String(result.service_status).toLowerCase();
 
             if (customerStatus === 'blocked') {
-                return 'http://maps.google.com/mapfiles/ms/icons/red-dot.png'; 
+                return 'https://maps.google.com/mapfiles/ms/icons/red-dot.png'; 
+            }
+            if (customerStatus === 'inactive') {
+                return 'https://maps.google.com/mapfiles/ms/icons/grey-dot.png'; 
             }
             if (serviceStatus === 'stopped') {
-                return 'http://maps.google.com/mapfiles/ms/icons/yellow-dot.png';
+                return 'https://maps.google.com/mapfiles/ms/icons/yellow-dot.png';
             }
-            return 'http://maps.google.com/mapfiles/ms/icons/green-dot.png';
+            return 'https://maps.google.com/mapfiles/ms/icons/green-dot.png';
         };
         
         // --- Map Initialization ---
@@ -309,7 +327,9 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             infoWindow = new google.maps.InfoWindow();
             displayMessage('Map Initialized. Ready for IP lookups.', 'success');
             
-            checkAndAutoLoadIps();
+            if (lookupResults.length > 0) {
+                plotResultsOnMap(lookupResults);
+            }
         };
 
         /**
@@ -334,15 +354,16 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
 
                     const iconUrl = getMarkerIcon(result);
                     
+                    const safeIp = escapeHtml(result.service_ipv4);
                     const contentString = `
                         <div class="text-sm">
-                            <h4 class="font-bold text-base mb-1">${result.customer_name}</h4>
-                            <p><strong>IP:</strong> <a href="https://${result.service_ipv4}:8443" target="_blank" class="text-blue-600">${result.service_ipv4}</a></p>
-                            <p><strong>Customer Status:</strong> ${result.customer_status || 'N/A'}</p>
-                            <p><strong>Service Status:</strong> ${result.service_status || 'N/A'}</p>
-                            <p><strong>Address:</strong> ${result.service_address}</p>
-                            <p><strong>Service ID:</strong> ${result.service_id}</p>
-                            <p><strong>Description:</strong> ${result.service_description || 'N/A'}</p>
+                            <h4 class="font-bold text-base mb-1">${escapeHtml(result.customer_name)}</h4>
+                            <p><strong>IP:</strong> <a href="https://${safeIp}:8443" target="_blank" class="text-blue-600">${safeIp}</a></p>
+                            <p><strong>Customer Status:</strong> ${escapeHtml(result.customer_status || 'N/A')}</p>
+                            <p><strong>Service Status:</strong> ${escapeHtml(result.service_status || 'N/A')}</p>
+                            <p><strong>Address:</strong> ${escapeHtml(result.service_address)}</p>
+                            <p><strong>Service ID:</strong> ${escapeHtml(result.service_id)}</p>
+                            <p><strong>Description:</strong> ${escapeHtml(result.service_description || 'N/A')}</p>
                         </div>
                     `;
 
@@ -402,7 +423,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             resultsTableBody.innerHTML = ''; 
 
             if (results.length === 0) {
-                 resultsTableBody.innerHTML = '<tr><td colspan="12" class="text-center py-4 text-gray-500">No services found matching the criteria.</td></tr>';
+                 resultsTableBody.innerHTML = '<tr><td colspan="14" class="text-center py-4 text-gray-500">No services found matching the criteria.</td></tr>';
                  return;
             }
 
@@ -410,7 +431,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             const headerRow = document.createElement('tr');
             let headerHtml = visibleColumns.map(col => {
                 const mobileClass = col.isMobileHidden ? 'hide-on-mobile' : '';
-                return `<th scope="col" class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider ${mobileClass}">${col.label}</th>`;
+                return `<th scope="col" class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider ${mobileClass}">${escapeHtml(col.label)}</th>`;
             }).join('');
             
             // Add expanded columns if checkbox is checked
@@ -429,9 +450,11 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 const customerStatus = String(result.customer_status || '').toLowerCase();
                 const serviceStatus = String(result.service_status || '').toLowerCase();
                 
-                // Blocked row color takes precedence over stopped
+                // Blocked row color takes precedence over inactive, then stopped
                 if (customerStatus === 'blocked') {
                     rowClass += ' row-blocked';
+                } else if (customerStatus === 'inactive') {
+                    rowClass += ' row-inactive';
                 } else if (serviceStatus === 'stopped') {
                     rowClass += ' row-stopped';
                 }
@@ -469,19 +492,21 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                     else if (col.key === 'customer_status' || col.key === 'service_status') {
                         const status = String(cellValue).toLowerCase();
                         if (status === 'blocked') cellClass = 'status-blocked';
+                        else if (status === 'inactive') cellClass = 'status-inactive';
                         else if (status === 'stopped') cellClass = 'status-stopped';
                         else if (status === 'active') cellClass = 'status-active';
-                        cellContent = cellValue;
+                        cellContent = escapeHtml(cellValue);
                     }
                     // Handle IP hyperlink
                     else if (col.key === 'service_ipv4' && cellValue !== 'N/A') {
-                        cellContent = `<a href="https://${cellValue}:8443" target="_blank" class="text-blue-600 hover:text-blue-800 font-medium">${cellValue}</a>`;
+                        const safeIp = escapeHtml(cellValue);
+                        cellContent = `<a href="https://${safeIp}:8443" target="_blank" class="text-blue-600 hover:text-blue-800 font-medium">${safeIp}</a>`;
                     }
                     // Handle Customer Name hyperlink (Requires SPLYX_ADMIN_URL and result.customer_id)
 					else if (col.key === 'customer_name' && cellValue !== 'N/A' && result.customer_id && SPLYX_ADMIN_URL) {
-						cellContent = `<a href="${SPLYX_ADMIN_URL}/admin/customers/view?id=${result.customer_id}" target="_blank" class="text-blue-600 hover:text-blue-800 font-medium">${cellValue}</a>`;
+						cellContent = `<a href="${escapeHtml(SPLYX_ADMIN_URL)}/admin/customers/view?id=${encodeURIComponent(result.customer_id)}" target="_blank" class="text-blue-600 hover:text-blue-800 font-medium">${escapeHtml(cellValue)}</a>`;
 					}else {
-                        cellContent = cellValue;
+                        cellContent = escapeHtml(cellValue);
                     }
 
 
@@ -509,14 +534,14 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 id: t.ticket_id,
                 subject: t.subject || 'No Subject',
                 created_at: t.created_at || '',
-                url: `${SPLYX_ADMIN_URL}/admin/tickets/opened--view?id=${t.ticket_id}`
+                url: `${SPLYX_ADMIN_URL}/admin/tickets/opened--view?id=${encodeURIComponent(t.ticket_id)}`
             }));
             const tasks = (result.open_tasks || []).map(t => ({
                 type: 'task',
                 id: t.task_id,
                 subject: t.title || 'Untitled Task',
                 created_at: t.created_at || '',
-                url: `${SPLYX_ADMIN_URL}/admin/scheduling/tasks--view?id=${t.task_id}`
+                url: `${SPLYX_ADMIN_URL}/admin/scheduling/tasks--view?id=${encodeURIComponent(t.task_id)}`
             }));
             // Merge and sort newest first
             return [...tickets, ...tasks].sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -541,14 +566,14 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 const item = items[i];
                 const label = item.type === 'ticket' ? 'T' : 'K';
                 const cssClass = item.type === 'ticket' ? 'tt-ticket' : 'tt-task';
-                const safeSubject = item.subject.replace(/"/g, '&quot;').replace(/</g, '&lt;');
-                symbols += `<a href="${item.url}" target="_blank" class="tt-symbol ${cssClass}" title="${safeSubject}">${label}</a>`;
+                const safeSubject = escapeHtml(item.subject);
+                symbols += `<a href="${escapeHtml(item.url)}" target="_blank" class="tt-symbol ${cssClass}" title="${safeSubject}">${label}</a>`;
             }
             
             // "More" indicator if there are more than 2
             if (items.length > 2) {
-                const customerUrl = `${SPLYX_ADMIN_URL}/admin/customers/view?id=${result.customer_id}`;
-                symbols += `<a href="${customerUrl}" target="_blank" class="tt-symbol tt-more" title="${items.length - 2} more tickets/tasks">&hellip;</a>`;
+                const customerUrl = `${SPLYX_ADMIN_URL}/admin/customers/view?id=${encodeURIComponent(result.customer_id)}`;
+                symbols += `<a href="${escapeHtml(customerUrl)}" target="_blank" class="tt-symbol tt-more" title="${items.length - 2} more tickets/tasks">&hellip;</a>`;
             }
 
             return `<td class="px-3 py-3 text-sm hide-on-mobile">${symbols}</td>`;
@@ -566,9 +591,9 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 if (items[i]) {
                     const item = items[i];
                     const typeLabel = item.type === 'ticket' ? '🎫' : '📋';
-                    const safeSubject = item.subject.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const safeSubject = escapeHtml(item.subject);
                     cells += `<td class="px-3 py-3 text-sm text-gray-900 hide-on-mobile" style="white-space:normal; max-width:200px;">
-                        ${typeLabel} <a href="${item.url}" target="_blank" class="text-blue-600 hover:text-blue-800">${safeSubject}</a>
+                        ${typeLabel} <a href="${escapeHtml(item.url)}" target="_blank" class="text-blue-600 hover:text-blue-800">${safeSubject}</a>
                     </td>`;
                 } else {
                     cells += `<td class="px-3 py-3 text-sm text-gray-400 hide-on-mobile">—</td>`;
@@ -638,15 +663,19 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
          * Expands CIDR notation to individual IP addresses.
          */
         const expandCIDR = (cidr) => {
-            const [ip, bits] = cidr.split('/');
-            const mask = -1 << (32 - parseInt(bits));
-            const base = ip2long(ip) & mask;
-            const broadcast = base | ~mask;
+            const [ip, bitsStr] = cidr.split('/');
+            const bits = parseInt(bitsStr, 10);
+            if (bits < 20) {
+                return null; // Exceeds MAX_BATCH_IPS
+            }
+            const mask = bits === 0 ? 0 : (-1 << (32 - bits));
+            const base = (ip2long(ip) & mask) >>> 0;
+            const broadcast = (base | ~mask) >>> 0;
             
             const ips = [];
             // Skip network and broadcast addresses for /31 and smaller
-            const start = parseInt(bits) < 31 ? base + 1 : base;
-            const end = parseInt(bits) < 31 ? broadcast - 1 : broadcast;
+            const start = bits < 31 ? base + 1 : base;
+            const end = bits < 31 ? broadcast - 1 : broadcast;
             
             for (let i = start; i <= end; i++) {
                 ips.push(long2ip(i >>> 0));
@@ -689,9 +718,13 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 if (line.includes('/')) {
                     const cidrMatch = line.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(\d{1,2})$/);
                     if (cidrMatch) {
-                        const [, ip, bits] = cidrMatch;
-                        if (parseInt(bits) >= 0 && parseInt(bits) <= 32) {
+                        const [, , bits] = cidrMatch;
+                        if (parseInt(bits, 10) >= 0 && parseInt(bits, 10) <= 32) {
                             const expandedIps = expandCIDR(line);
+                            if (expandedIps === null) {
+                                displayMessage(`CIDR ${line} exceeds the maximum batch limit of ${MAX_BATCH_IPS} IPs.`, 'error');
+                                return;
+                            }
                             allIps.push(...expandedIps);
                             continue;
                         }
@@ -702,6 +735,12 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 if (line.includes('-')) {
                     const rangeMatch = line.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*-\s*(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
                     if (rangeMatch) {
+                        const [, startIp, endIp] = rangeMatch;
+                        const s = ip2long(startIp), e = ip2long(endIp);
+                        if (s <= e && (e - s + 1) > MAX_BATCH_IPS) {
+                            displayMessage(`IP range ${line} exceeds the maximum batch limit of ${MAX_BATCH_IPS} IPs.`, 'error');
+                            return;
+                        }
                         const expandedIps = expandRange(line);
                         if (expandedIps.length > 0) {
                             allIps.push(...expandedIps);
@@ -714,13 +753,18 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 if (line.match(/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/)) {
                     allIps.push(line);
                 }
+
+                if (allIps.length > MAX_BATCH_IPS) {
+                    displayMessage(`Too many IPs (>${MAX_BATCH_IPS}). Maximum allowed per batch is ${MAX_BATCH_IPS}.`, 'error');
+                    return;
+                }
             }
             
             // Remove duplicates and validate IPs
             const ipList = [...new Set(allIps)].filter(ip => {
                 const parts = ip.split('.');
                 return parts.length === 4 && parts.every(part => {
-                    const num = parseInt(part);
+                    const num = parseInt(part, 10);
                     return num >= 0 && num <= 255;
                 });
             });
@@ -728,6 +772,11 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             if (ipList.length === 0) {
                 displayMessage('Please enter valid IPv4 addresses, CIDR notation (e.g., 192.168.1.0/24), or IP ranges (e.g., 192.168.1.1-192.168.1.10).', 'error');
                 updateUrlWithIps([]);
+                return;
+            }
+
+            if (ipList.length > MAX_BATCH_IPS) {
+                displayMessage(`Too many IPs (${ipList.length}). Maximum allowed per batch is ${MAX_BATCH_IPS}.`, 'error');
                 return;
             }
             
@@ -740,29 +789,52 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             // UI state updates
             lookupButton.disabled = true;
             loadingSpinner.classList.remove('hidden');
-            lookupButton.textContent = 'Processing...';
+            lookupButtonText.textContent = 'Processing...';
             messageCustomersButton.disabled = true;
             downloadCsvButton.disabled = true;
             downloadKmlButton.disabled = true;
             shareLinkButton.disabled = true;
+            notFoundBanner.classList.add('hidden');
             resultsTableHead.innerHTML = '';
-            resultsTableBody.innerHTML = '<tr><td colspan="12" class="text-center py-4 text-gray-500">Starting batch lookup...</td></tr>'; 
+            resultsTableBody.innerHTML = '<tr><td colspan="14" class="text-center py-4 text-gray-500">Starting batch lookup...</td></tr>'; 
             clearMarkers();
             kmlBlobUrl = null; 
             
             // 1. Fetch ALL data (regardless of status, filtering happens client-side)
             const lookups = ipList.map(ip => lookupService(ip));
-            const rawLookupResults = (await Promise.all(lookups)).filter(result => result && result.service_ipv4);
+            const settled = await Promise.all(lookups);
+            rawLookupResults = settled.filter(result => result && result.service_ipv4 && !result.error);
+            notFoundIps = settled.filter(result => result && result.error === 'Not Found').map(r => r.service_ipv4);
+            apiErrorIps = settled.filter(result => result && result.error && result.error !== 'Not Found').map(r => r.service_ipv4);
+            lastIpList = ipList;
+            lastQueriedInput = ipListTextarea.value.trim();
             
-            // 2. Apply client-side filtering based on checkboxes
-            lookupResults = filterResults(rawLookupResults);
+            ipCountSpan.textContent = ipList.length;
+            applyBatchFilterAndRender(ipList);
 
             // Final UI updates
             lookupButton.disabled = false;
             loadingSpinner.classList.add('hidden');
-            lookupButton.textContent = 'Batch Lookup';
-            
-            ipCountSpan.textContent = ipList.length;
+            lookupButtonText.textContent = 'Batch Lookup';
+        };
+
+        const applyBatchFilterAndRender = (ipListForUrl = null) => {
+            lookupResults = filterResults(rawLookupResults);
+            kmlBlobUrl = null;
+
+            const bannerParts = [];
+            if (notFoundIps.length > 0) {
+                bannerParts.push(`Not found (${notFoundIps.length}): ${notFoundIps.slice(0, 20).join(', ')}${notFoundIps.length > 20 ? ' ...' : ''}`);
+            }
+            if (apiErrorIps.length > 0) {
+                bannerParts.push(`API errors (${apiErrorIps.length}): ${apiErrorIps.slice(0, 20).join(', ')}${apiErrorIps.length > 20 ? ' ...' : ''}`);
+            }
+            if (bannerParts.length > 0) {
+                notFoundBanner.textContent = bannerParts.join(' | ');
+                notFoundBanner.classList.remove('hidden');
+            } else {
+                notFoundBanner.classList.add('hidden');
+            }
 
             if (lookupResults.length > 0) {
                 renderTable(lookupResults);
@@ -774,13 +846,19 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 downloadKmlButton.disabled = !hasGeocoded;
 
                 shareLinkButton.disabled = false;
-                
-                updateUrlWithIps(ipList);
-
+                if (ipListForUrl) {
+                    updateUrlWithIps(ipListForUrl);
+                }
             } else {
-                renderTable(lookupResults); // Renders empty table with correct message
-                displayMessage(`Batch lookup complete. Zero services found matching your filter settings.`, 'error');
-                updateUrlWithIps([]); 
+                renderTable(lookupResults);
+                clearMarkers();
+                messageCustomersButton.disabled = true;
+                downloadCsvButton.disabled = true;
+                downloadKmlButton.disabled = true;
+                displayMessage('Batch lookup complete. Zero services found matching your filter settings.', 'error');
+                if (ipListForUrl) {
+                    updateUrlWithIps([]);
+                }
             }
         };
 
@@ -904,20 +982,22 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 let styleUrl = '#activeStyle';
                 if (String(result.customer_status).toLowerCase() === 'blocked') {
                     styleUrl = '#blockedStyle';
+                } else if (String(result.customer_status).toLowerCase() === 'inactive') {
+                    styleUrl = '#inactiveStyle';
                 } else if (String(result.service_status).toLowerCase() === 'stopped') {
                     styleUrl = '#stoppedStyle';
                 }
 
-                const safeCustomerName = (result.customer_name || 'Unknown Customer').replace(/&/g, 'and');
+                const safeCustomerName = escapeHtml(result.customer_name || 'Unknown Customer');
 
                 const description = `
-                    <p><b>Service ID:</b> ${result.service_id}</p>
-                    <p><b>IP:</b> ${result.service_ipv4}</p>
-                    <p><b>Customer:</b> ${result.customer_name}</p>
-                    <p><b>Customer Status:</b> ${result.customer_status}</p> 
-                    <p><b>Service Status:</b> ${result.service_status}</p> 
-                    <p><b>Address:</b> ${result.service_address}</p>
-                    <p><b>Description:</b> ${result.service_description || 'N/A'}</p>
+                    <p><b>Service ID:</b> ${escapeHtml(result.service_id)}</p>
+                    <p><b>IP:</b> ${escapeHtml(result.service_ipv4)}</p>
+                    <p><b>Customer:</b> ${escapeHtml(result.customer_name)}</p>
+                    <p><b>Customer Status:</b> ${escapeHtml(result.customer_status)}</p> 
+                    <p><b>Service Status:</b> ${escapeHtml(result.service_status)}</p> 
+                    <p><b>Address:</b> ${escapeHtml(result.service_address)}</p>
+                    <p><b>Description:</b> ${escapeHtml(result.service_description || 'N/A')}</p>
                 `;
                 
                 return `
@@ -941,19 +1021,25 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
     <Style id="blockedStyle">
       <IconStyle>
         <scale>1.2</scale>
-        <Icon><href>http://maps.google.com/mapfiles/ms/icons/red-dot.png</href></Icon>
+        <Icon><href>https://maps.google.com/mapfiles/ms/icons/red-dot.png</href></Icon>
+      </IconStyle>
+    </Style>
+    <Style id="inactiveStyle">
+      <IconStyle>
+        <scale>1.2</scale>
+        <Icon><href>https://maps.google.com/mapfiles/ms/icons/grey-dot.png</href></Icon>
       </IconStyle>
     </Style>
     <Style id="stoppedStyle">
       <IconStyle>
         <scale>1.2</scale>
-        <Icon><href>http://maps.google.com/mapfiles/ms/icons/yellow-dot.png</href></Icon>
+        <Icon><href>https://maps.google.com/mapfiles/ms/icons/yellow-dot.png</href></Icon>
       </IconStyle>
     </Style>
     <Style id="activeStyle">
       <IconStyle>
         <scale>1.2</scale>
-        <Icon><href>http://maps.google.com/mapfiles/ms/icons/green-dot.png</href></Icon>
+        <Icon><href>https://maps.google.com/mapfiles/ms/icons/green-dot.png</href></Icon>
       </IconStyle>
     </Style>
     ${placemarks}
@@ -984,9 +1070,13 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 const row = exportColumns.map(col => {
                     let value = result[col.key] || '';
                     
-                    // Fields to be quoted and internal quotes escaped
+                    // Fields to be quoted, internal quotes escaped, and formula-injection neutralized
                     if (col.key !== 'service_latitude' && col.key !== 'service_longitude') {
-                         value = `"${String(value).replace(/"/g, '""')}"`;
+                        let s = String(value);
+                        if (/^[=+\-@\t\r]/.test(s)) {
+                            s = "'" + s;
+                        }
+                        value = `"${s.replace(/"/g, '""')}"`;
                     }
                     // latitude/longitude are exported as plain numbers (or empty string)
                     
@@ -995,7 +1085,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 csvRows.push(row.join(','));
             });
             
-            const csvContent = csvRows.join('\n');
+            const csvContent = '\uFEFF' + csvRows.join('\n');
             const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
@@ -1106,9 +1196,16 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             downloadKmlButton.addEventListener('click', downloadKml);
             shareLinkButton.addEventListener('click', copyShareLink); 
             
-            // Re-run lookup and rendering when filters change
-            includeStoppedCheckbox.addEventListener('change', processIps);
-            includeBlockedCheckbox.addEventListener('change', processIps);
+            // Re-filter client-side when filters change if input is unchanged
+            const handleFilterChange = () => {
+                if (lastQueriedInput !== null && lastQueriedInput === ipListTextarea.value.trim()) {
+                    applyBatchFilterAndRender(lastIpList);
+                } else {
+                    processIps();
+                }
+            };
+            includeStoppedCheckbox.addEventListener('change', handleFilterChange);
+            includeBlockedCheckbox.addEventListener('change', handleFilterChange);
             
             // Re-render table when expand tickets/tasks is toggled (no re-fetch needed)
             expandTicketsTasksCheckbox.addEventListener('change', () => {
@@ -1157,7 +1254,10 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 ipCountSpan.textContent = estimatedCount;
             });
 
-            // --- Load Google Maps API ---\
+            // Auto-load ?ips=... immediately without blocking on Google Maps
+            checkAndAutoLoadIps();
+
+            // --- Load Google Maps API ---
             if (GOOGLE_API_KEY && GOOGLE_API_KEY !== '') {
                 const script = document.createElement('script');
                 script.src = `https://maps.googleapis.com/maps/api/js?key=${GOOGLE_API_KEY}&callback=initMap`;
@@ -1166,7 +1266,6 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             } else {
                 displayMessage('FATAL ERROR: Google API Key is missing. Check config.php.', 'error', true);
                 document.getElementById('map').innerHTML = '<p class="text-center text-red-500 py-20">Map disabled: Google API Key missing or invalid.</p>';
-                checkAndAutoLoadIps(); 
             }
         });
     </script>
