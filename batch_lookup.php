@@ -325,7 +325,9 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             });
 
             infoWindow = new google.maps.InfoWindow();
-            displayMessage('Map Initialized. Ready for IP lookups.', 'success');
+            if (!messageContainer.textContent.trim()) {
+                displayMessage('Map Initialized. Ready for IP lookups.', 'success');
+            }
             
             if (lookupResults.length > 0) {
                 plotResultsOnMap(lookupResults);
@@ -668,7 +670,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
             if (bits < 20) {
                 return null; // Exceeds MAX_BATCH_IPS
             }
-            const mask = bits === 0 ? 0 : (-1 << (32 - bits));
+            const mask = -1 << (32 - bits);
             const base = (ip2long(ip) & mask) >>> 0;
             const broadcast = (base | ~mask) >>> 0;
             
@@ -721,7 +723,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                         const [, , bits] = cidrMatch;
                         if (parseInt(bits, 10) >= 0 && parseInt(bits, 10) <= 32) {
                             const expandedIps = expandCIDR(line);
-                            if (expandedIps === null) {
+                            if (expandedIps === null || (allIps.length + expandedIps.length) > MAX_BATCH_IPS) {
                                 displayMessage(`CIDR ${line} exceeds the maximum batch limit of ${MAX_BATCH_IPS} IPs.`, 'error');
                                 return;
                             }
@@ -737,7 +739,11 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                     if (rangeMatch) {
                         const [, startIp, endIp] = rangeMatch;
                         const s = ip2long(startIp), e = ip2long(endIp);
-                        if (s <= e && (e - s + 1) > MAX_BATCH_IPS) {
+                        if (s > e) {
+                            displayMessage(`Invalid IP range ${line}: start IP must be <= end IP.`, 'error');
+                            return;
+                        }
+                        if ((e - s + 1) > MAX_BATCH_IPS || (allIps.length + (e - s + 1)) > MAX_BATCH_IPS) {
                             displayMessage(`IP range ${line} exceeds the maximum batch limit of ${MAX_BATCH_IPS} IPs.`, 'error');
                             return;
                         }
@@ -857,7 +863,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
                 downloadKmlButton.disabled = true;
                 displayMessage('Batch lookup complete. Zero services found matching your filter settings.', 'error');
                 if (ipListForUrl) {
-                    updateUrlWithIps([]);
+                    updateUrlWithIps(ipListForUrl);
                 }
             }
         };
@@ -945,14 +951,23 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
          */
         const lookupService = async (ipv4) => {
             try {
-                const response = await fetch(`${API_URL}?ipv4=${ipv4}`);
-                const data = await response.json();
+                const response = await fetch(`${API_URL}?ipv4=${encodeURIComponent(ipv4)}`);
+                const text = await response.text();
+                let data = {};
+                try {
+                    data = JSON.parse(text);
+                } catch (e) {
+                    return { service_ipv4: ipv4, error: `API Error ${response.status || 'Invalid JSON'}` };
+                }
 
                 if (response.ok && data.service_ipv4) {
                     return data;
                 } else {
-                    console.warn(`[Lookup Failed] IP: ${ipv4}, Error: ${data.error || 'Unknown error'}`);
-                    return { service_ipv4: ipv4, error: 'Not Found' };
+                    console.warn(`[Lookup Failed] IP: ${ipv4}, HTTP ${response.status}, Error: ${data.error || 'Unknown error'}`);
+                    return {
+                        service_ipv4: ipv4,
+                        error: response.status === 404 ? 'Not Found' : `API Error ${response.status}`
+                    };
                 }
             } catch (error) {
                 console.error(`[Fetch Error] IP: ${ipv4}, Error:`, error);
