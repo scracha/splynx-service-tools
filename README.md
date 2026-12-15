@@ -18,12 +18,91 @@ The foundation of all tools. A cron job exports customer and service data from S
 
 ### NOC Dispatch Map
 
-Displays all open Splynx tickets and tasks on an interactive Google Map with filtering, sorting, and dispatch tools.
+Displays all open Splynx tickets and tasks on an interactive Google Map with filtering, sorting, route planning, and dispatch tools.
 
-- **`ticket_map.php`** — Full-featured dispatch dashboard with ticket/task markers, filters by agent/priority/type/status, navigation links, and print support
+- **`ticket_map.php`** — Full-featured dispatch dashboard with ticket/task markers, filters by agent/priority/type/status, navigation links, and print support:
+  - **Smart Dispatch Suggestions**: Recommends nearby open tickets/tasks along your route corridor, with optional weighting for jobs far from your start depot.
+  - **Live Drive Times & Road Polylines**: Computes total driving time/distance and draws actual road paths via the Google Routes API, showing the incremental `+X min / +Y km` added per stop.
+  - **Customizable Start Depot**: Defaults to Work (`$workLat`, `$workLng`), with options to set a custom start via "Pick on map" (free click-to-pin), search pin, or address.
+  - **Interactive Route Staging**: Slots newly added stops into the optimal route position without reshuffling existing stops; drag-and-drop stops to reorder manually or click "Auto-Order" to re-optimize.
+  - **Ticket & Task Deep-Linking**: Accepts `?ticket_id=<id>` or `?task_id=<id>` to automatically select the item, open Smart Dispatch suggestions, and focus the map pin.
 - **`ticket_exporter_cli.php`** — Cron job that exports open tickets with geocoded locations
 - **`task_exporter_cli.php`** — Cron job that exports open tasks with geocoded locations
 - **`ticket_api.php`** / **`task_api.php`** — JSON endpoints serving exported ticket/task data
+
+### Splynx Admin Integration ("Nearby Tickets" Button)
+
+You can add a "Nearby Tickets" button directly into the Splynx ticket view header so technicians and dispatchers can launch the dispatch map for any ticket in one click.
+
+1. In Splynx Admin, navigate to **Config** &rarr; **Main** &rarr; **Site customization** &rarr; **Admin portal** &rarr; **Custom JavaScript**.
+2. Paste the following snippet, replacing `https://dispatch.yourisp.com/ticket_map.php` with your actual URL:
+
+```javascript
+(function () {
+    // Set this to your dispatch map URL
+    var DISPATCH_MAP_URL = 'https://dispatch.yourisp.com/ticket_map.php';
+
+    function injectNearbyButton() {
+        var path = window.location.pathname || '';
+        if (path.indexOf('/admin/tickets/') === -1) return;
+
+        var ticketId = null;
+        var search = window.location.search || '';
+        var qMatch = search.match(/[?&]id=(\d+)/);
+        if (qMatch) {
+            ticketId = qMatch[1];
+        } else {
+            var pMatch = path.match(/--view\/(\d+)/) || path.match(/\/view\/(\d+)/);
+            if (pMatch) ticketId = pMatch[1];
+        }
+
+        if (!ticketId || document.getElementById('wiz-nearby-tickets-btn')) return;
+
+        // Target the Splynx ticket action bar
+        var toolbar = document.querySelector('.ticket-info-head .panel-actions')
+                   || document.querySelector('.page-header .pull-right, .ticket-actions, .content-header .btn-group');
+        if (!toolbar) return;
+
+        var btn = document.createElement('a');
+        btn.id = 'wiz-nearby-tickets-btn';
+        btn.className = 'btn btn-warning btn-sm';
+        btn.href = DISPATCH_MAP_URL + '?ticket_id=' + encodeURIComponent(ticketId);
+        btn.textContent = 'Nearby Tickets';
+        btn.title = 'Open Smart Dispatch Map for this ticket';
+        btn.onclick = function (e) {
+            e.preventDefault();
+            // Using a named target reuses and focuses the existing dispatch tab
+            window.open(btn.href, 'splynx_dispatch_map');
+            return false;
+        };
+
+        toolbar.appendChild(btn);
+    }
+
+    function startObserver() {
+        injectNearbyButton();
+        if (window.MutationObserver && document.body) {
+            var obs = new MutationObserver(function () {
+                injectNearbyButton();
+            });
+            obs.observe(document.body, { childList: true, subtree: true });
+        }
+        if (window.jQuery) {
+            window.jQuery(document).on('pjax:end ajaxComplete', function () {
+                setTimeout(injectNearbyButton, 150);
+            });
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startObserver);
+    } else {
+        startObserver();
+    }
+})();
+```
+
+3. Save the configuration. When viewing any ticket in Splynx, the **Nearby Tickets** button will appear in the action toolbar next to *Reply* / *Add note*. Clicking it opens (or focuses) the dispatch map, selects the ticket, and opens the Smart Dispatch drawer.
 
 ### Customer Communication
 
@@ -85,7 +164,9 @@ Splynx API ──→ ticket_exporter_cli.php (cron, every 15 min)
 
 ## Setup
 
-1. Copy `config.php.example` to `config.php` and fill in your credentials
+1. Copy `config.php.example` to `config.php` and fill in your credentials:
+   - Ensure your Google Cloud API key has the **Maps JavaScript API**, **Geocoding API**, and **Routes API** enabled (under API restrictions).
+   - Configure `$workLat`, `$workLng`, and `$workLabel` for your main office/depot dispatch origin.
 2. Set up cron jobs (as `www-data`):
 
 ```
@@ -99,12 +180,21 @@ Splynx API ──→ ticket_exporter_cli.php (cron, every 15 min)
 */16 7-17 * * * /usr/bin/php /var/www/html/splynx-service/task_exporter_cli.php > /dev/null 2>&1
 ```
 
+3. (Optional) Run the automated Playwright smoke tests from a development workstation:
+
+```powershell
+pip install playwright
+playwright install chromium
+python tests/test_browser_to_navigate.py --url http://your-splynx-host/splynx-service/ --headed
+```
+
 ## Files
 
 | File | Purpose |
 |------|---------|
 | `config.php` | All credentials and configuration (git-ignored) |
 | `config.php.example` | Template for config.php |
+| `store_helpers.php` | Shared `/dev/shm` paths and atomic JSON file writer |
 | `SplynxApiClient.php` | Splynx API client library |
 | `splynx_exporter_cli.php` | Customer/service data exporter (cron) |
 | `api.php` | Single IP lookup JSON endpoint |
@@ -124,6 +214,7 @@ Splynx API ──→ ticket_exporter_cli.php (cron, every 15 min)
 | `googleMapsApi.php` | Google Maps rendering helper |
 | `render_map.php` | Single-point map renderer |
 | `index.html` | Landing page |
+| `tests/test_browser_to_navigate.py` | Read-only Playwright end-to-end browser smoke tests |
 
 ## Related Projects
 
