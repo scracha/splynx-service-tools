@@ -214,6 +214,7 @@ while ($fetching) {
                 'is_scheduled'      => !empty($task['is_scheduled']),
                 'created_at'        => $task['created_at'] ?? null,
                 'last_status_changed' => $task['last_status_changed'] ?? null,
+                'service_id'        => $serviceId ? (int)$serviceId : null,
                 'related_customer_id' => $customerId,
                 'customer_name'     => $customerName,
                 'customer_phone'    => $customerPhone,

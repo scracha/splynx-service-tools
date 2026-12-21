@@ -157,6 +157,7 @@ while ($fetching) {
                 $openTickets[] = [
                     'ticket_id'      => $id,
                     'customer_id'    => $tCustomerId,
+                    'service_id'     => $tServiceId ? (int)$tServiceId : null,
                     'subject'        => $ticket['subject'] ?? 'No Subject',
                     'customer_name'  => $match['customer_name'] ?? 'Unknown',
                     'priority'       => $ticket['priority'] ?? 'normal',

@@ -1,0 +1,88 @@
+/**
+ * Splynx Admin Portal Custom JavaScript
+ *
+ * Adds "Nearby Tickets" (Smart Dispatch Map) and "+GCal" (direct Google Calendar
+ * event creator) buttons to the Splynx ticket view header.
+ *
+ * Installation in Splynx Admin:
+ *   Config -> Main -> Site customization -> Admin portal -> Custom JavaScript
+ *
+ * Update BASE_URL below to match your splynx-service URL (no trailing slash).
+ */
+(function () {
+    var BASE_URL = 'http://splynx.local/splynx-service';
+    var DISPATCH_MAP_URL = BASE_URL + '/ticket_map.php';
+    var GCAL_TICKET_URL  = BASE_URL + '/gcal_ticket.php';
+
+    function injectTicketButtons() {
+        var path = window.location.pathname || '';
+        if (path.indexOf('/admin/tickets/') === -1) return;
+
+        var ticketId = null;
+        var search = window.location.search || '';
+        var qMatch = search.match(/[?&]id=(\d+)/);
+        if (qMatch) {
+            ticketId = qMatch[1];
+        } else {
+            var pMatch = path.match(/--view\/(\d+)/) || path.match(/\/view\/(\d+)/);
+            if (pMatch) ticketId = pMatch[1];
+        }
+
+        if (!ticketId) return;
+
+        // Target the Splynx ticket action bar
+        var toolbar = document.querySelector('.ticket-info-head .panel-actions')
+                   || document.querySelector('.page-header .pull-right, .ticket-actions, .content-header .btn-group');
+        if (!toolbar) return;
+
+        if (!document.getElementById('wiz-nearby-tickets-btn')) {
+            var btn = document.createElement('a');
+            btn.id = 'wiz-nearby-tickets-btn';
+            btn.className = 'btn btn-warning btn-sm';
+            btn.href = DISPATCH_MAP_URL + '?ticket_id=' + encodeURIComponent(ticketId);
+            btn.textContent = 'Nearby Tickets';
+            btn.title = 'Open Smart Dispatch Map for this ticket';
+            btn.onclick = function (e) {
+                e.preventDefault();
+                // Named target reuses and focuses the existing dispatch map tab
+                window.open(btn.href, 'splynx_dispatch_map');
+                return false;
+            };
+            toolbar.appendChild(btn);
+        }
+
+        if (!document.getElementById('wiz-gcal-ticket-btn')) {
+            var gbtn = document.createElement('a');
+            gbtn.id = 'wiz-gcal-ticket-btn';
+            gbtn.className = 'btn btn-primary btn-sm';
+            gbtn.style.marginLeft = '4px';
+            gbtn.href = GCAL_TICKET_URL + '?ticket_id=' + encodeURIComponent(ticketId);
+            gbtn.target = '_blank';
+            gbtn.rel = 'noopener noreferrer';
+            gbtn.textContent = '+GCal';
+            gbtn.title = 'Add this ticket to Google Calendar';
+            toolbar.appendChild(gbtn);
+        }
+    }
+
+    function startObserver() {
+        injectTicketButtons();
+        if (window.MutationObserver && document.body) {
+            var obs = new MutationObserver(function () {
+                injectTicketButtons();
+            });
+            obs.observe(document.body, { childList: true, subtree: true });
+        }
+        if (window.jQuery) {
+            window.jQuery(document).on('pjax:end ajaxComplete', function () {
+                setTimeout(injectTicketButtons, 150);
+            });
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startObserver);
+    } else {
+        startObserver();
+    }
+})();

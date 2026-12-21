@@ -1,233 +1,75 @@
-<payload>
-<patch path="ticket_map.php">
-<search><![CDATA[            <div id="recommendPanel" class="hidden no-print absolute bottom-3 left-3 right-3 md:right-auto md:w-[520px] bg-white/95 backdrop-blur rounded-xl shadow-2xl border border-slate-300 z-20 flex flex-col max-h-[54vh]">
-                <div class="flex items-center justify-between px-3 py-2 bg-slate-900 text-white rounded-t-xl">
-                    <div class="flex items-center gap-2">
-                        <span class="material-icons text-amber-400 text-base">alt_route</span>
-                        <span class="text-xs font-black uppercase tracking-wider">Smart Dispatch Suggestions</span>
-                    </div>
-                    <button type="button" onclick="closeRecommendPanel()" class="text-slate-300 hover:text-white text-sm font-bold px-1">&times;</button>
-                </div>
-                <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] space-y-1.5">]]></search>
-<replace><![CDATA[            <div id="recommendPanel" class="hidden no-print absolute bottom-3 left-3 right-3 md:right-auto md:w-[520px] bg-white/95 backdrop-blur rounded-xl shadow-2xl border border-slate-300 z-20 flex flex-col max-h-[54vh]">
-                <div class="shrink-0 flex items-center justify-between px-3 py-2 bg-slate-900 text-white rounded-t-xl">
-                    <div class="flex items-center gap-2">
-                        <span class="material-icons text-amber-400 text-base">alt_route</span>
-                        <span class="text-xs font-black uppercase tracking-wider">Smart Dispatch Suggestions</span>
-                    </div>
-                    <button type="button" onclick="closeRecommendPanel()" class="text-slate-300 hover:text-white text-sm font-bold px-1">&times;</button>
-                </div>
-                <div class="shrink-0 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] space-y-1.5">]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[                <div id="recommendList" class="overflow-y-auto divide-y divide-slate-100 p-2 space-y-1"></div>]]></search>
-<replace><![CDATA[                <div id="recommendList" class="min-h-0 overflow-y-auto divide-y divide-slate-100 p-2 space-y-1"></div>]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[        const hasRealLoc = (o) => o && !o.no_address && !o._clamped &&
-            Number.isFinite(+o.lat) && Number.isFinite(+o.lng) &&
-            !(+o.lat === 0 && +o.lng === 0);]]></search>
-<replace><![CDATA[        const hasRealLoc = (o) => o && !o.no_address && !o._clamped &&
-            Number.isFinite(+o.lat) && Number.isFinite(+o.lng) &&
-            !(+o.lat === 0 && +o.lng === 0);
+<?php
+/**
+ * Splynx Service Tools - configuration template.
+ * Copy this file to config.php and fill in your credentials.
+ * config.php is git-ignored.
+ */
 
-        loadCustomOrigin();
-        loadSuggestPrefs();]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[            map = new google.maps.Map(document.getElementById("map"), { 
-                zoom: 11, center: { lat: <?php echo $defaultLat; ?>, lng: <?php echo $defaultLng; ?> }, mapTypeId: 'roadmap',
-                styles: [{ featureType: "poi", elementType: "labels", stylers: [{ visibility: "off" }] }]
-            });]]></search>
-<replace><![CDATA[            map = new google.maps.Map(document.getElementById("map"), { 
-                zoom: 11, center: { lat: WORK_DEFAULT.lat, lng: WORK_DEFAULT.lng }, mapTypeId: 'roadmap',
-                styles: [{ featureType: "poi", elementType: "labels", stylers: [{ visibility: "off" }] }]
-            });]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[        function cancelPickOriginMode() {
-            if (pickOriginListener) {
-                google.maps.event.removeListener(pickOriginListener);
-                pickOriginListener = null;
-            }
-            if (map) map.setOptions({ draggableCursor: null });
-            const btn = document.getElementById('pickOriginBtn');
-            if (btn) {
-                btn.textContent = 'Pick on map';
-                btn.classList.remove('bg-emerald-600', 'text-white');
-            }
-        }
+// --- Splynx API credentials ---
+// Base URL normally ends with /api/2.0
+$splynxBaseUrl = 'https://your-splynx-host/api/2.0';
+$apiKey        = 'your_splynx_api_key';
+$apiSecret     = 'your_splynx_api_secret';
 
-        function togglePickOriginMode() {
-            if (!map) return;
-            if (pickOriginListener) {
-                cancelPickOriginMode();
-                return;
-            }
-            const btn = document.getElementById('pickOriginBtn');
-            if (btn) {
-                btn.textContent = 'Click map...';
-                btn.classList.add('bg-emerald-600', 'text-white');
-            }]]></search>
-<replace><![CDATA[        function loadSuggestPrefs() {
-            try {
-                const raw = localStorage.getItem('suggestPrefs');
-                if (!raw) return;
-                const p = JSON.parse(raw);
-                if (!p || typeof p !== 'object') return;
-                if (typeof p.returnToWork === 'boolean') document.getElementById('returnToWorkToggle').checked = p.returnToWork;
-                if (p.farWeight !== undefined) document.getElementById('farWeightSelect').value = String(p.farWeight);
-                if (p.maxDetour !== undefined) document.getElementById('recommendMaxDetour').value = String(p.maxDetour);
-                if (p.scope !== undefined) document.getElementById('recommendScope').value = String(p.scope);
-            } catch (e) {
-                localStorage.removeItem('suggestPrefs');
-            }
-        }
+// Base URL of the Splynx web interface (no trailing slash).
+// Used to build "View Customer" / "View Ticket" / "View Task" links.
+$splynxCustomerURL = 'https://your-splynx-host';
+// Legacy typo spelling used by message_customers.php / batch_lookup.php
+$splynxAdminUrL = $splynxCustomerURL;
+$splynxAdminUrl = $splynxCustomerURL;
 
-        function saveSuggestPrefs() {
-            localStorage.setItem('suggestPrefs', JSON.stringify({
-                returnToWork: document.getElementById('returnToWorkToggle').checked,
-                farWeight: document.getElementById('farWeightSelect').value,
-                maxDetour: document.getElementById('recommendMaxDetour').value,
-                scope: document.getElementById('recommendScope').value
-            }));
-        }
+// --- Google Maps / Routes ---
+// Enable Maps JavaScript API, Geocoding API and Routes API for this key.
+$googleApiKey = 'your_google_maps_api_key';
 
-        function cancelPickOriginMode() {
-            if (pickOriginListener) {
-                google.maps.event.removeListener(pickOriginListener);
-                pickOriginListener = null;
-            }
-            if (map) map.setOptions({ draggableCursor: null });
-            const btn = document.getElementById('pickOriginBtn');
-            if (btn) {
-                btn.textContent = 'Pick on map';
-                btn.classList.remove('bg-emerald-600', 'text-white');
-                btn.classList.add('text-emerald-700');
-            }
-        }
+// --- Dispatch Map (ticket_map.php) ---
+$dashboardTitle = 'NOC Dispatch Map';
+$defaultLat = -41.28889;
+$defaultLng = 174.77722;
+$geocodeRegion = 'nz';
+$geoBoundary = [
+    'lat_min' => -42.5,
+    'lat_max' => -40.0,
+    'lng_min' => 173.5,
+    'lng_max' => 176.5,
+];
 
-        function togglePickOriginMode() {
-            if (!map) return;
-            if (pickOriginListener) {
-                cancelPickOriginMode();
-                return;
-            }
-            const btn = document.getElementById('pickOriginBtn');
-            if (btn) {
-                btn.textContent = 'Click map...';
-                btn.classList.remove('text-emerald-700');
-                btn.classList.add('bg-emerald-600', 'text-white');
-            }]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[        function focusRecommendedStop(kind, id) {
-            if (!map) return;
-            if (kind === 'ticket' && markers[id]) {
-                const m = markers[id];
-                map.panTo(m.pos);
-                map.setZoom(14);
-                closeAllInfoWindows();
-                m.infoWindow.open(map, m.marker);
-            } else if (kind === 'task' && taskMarkers[id]) {
-                const m = taskMarkers[id];
-                map.panTo(m.pos);
-                map.setZoom(14);
-                closeAllInfoWindows();
-                m.infoWindow.open(map, m.marker);
-            }
-        }]]></search>
-<replace><![CDATA[        function focusRecommendedStop(kind, id) {
-            if (!map) return;
-            const m = kind === 'ticket' ? markers[id] : taskMarkers[id];
-            if (!m) return;
-            map.panTo(m.pos);
-            map.setZoom(14);
-            closeAllInfoWindows();
-            if (m.marker.getMap()) {
-                m.infoWindow.open(map, m.marker);
-            }
-        }]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[        function recalcSuggestions() {
-            const panel = document.getElementById('recommendPanel');
-            if (!panel || panel.classList.contains('hidden')) return;
+// Default dispatch start point ("Work") used by Smart Dispatch / route planning
+$workLat = -41.28889;
+$workLng = 174.77722;
+$workLabel = 'Work';
 
-            updateOriginUi();]]></search>
-<replace><![CDATA[        function recalcSuggestions() {
-            const panel = document.getElementById('recommendPanel');
-            if (!panel || panel.classList.contains('hidden')) return;
+// --- Optional: AI transcription (transcribe.php) ---
+// $googleAIStudioKey = '...';
+// $openAPIkey = '...';
 
-            saveSuggestPrefs();
-            updateOriginUi();]]></replace>
-</patch>
-<patch path="ticket_map.php">
-<search><![CDATA[            selectedIds.forEach(id => {
-                const t = markers[id].ticket;
-                content += `<tr><td>Ticket</td><td>#${escapeHtml(t.ticket_id)}</td><td><b>${escapeHtml(t.customer_name)}</b><br>${escapeHtml(t.customer_phone)}</td><td>${escapeHtml(t.subject)}</td><td>${escapeHtml(t.service_address)}</td><td>${escapeHtml(t.created_at)}</td></tr>`;
-            });
-            selectedTaskIds.forEach(id => {
-                const tk = taskMarkers[id].task;
-                const tkDate = tk.last_status_changed || tk.created_at || tk.scheduled_from || 'Unscheduled';
-                content += `<tr style="background:#fffbeb"><td>Task</td><td>#${escapeHtml(tk.task_id)}</td><td><b>${escapeHtml(tk.customer_name)}</b><br>${escapeHtml(tk.customer_phone)}</td><td>${escapeHtml(tk.title)}</td><td>${escapeHtml(tk.address)}</td><td>${escapeHtml(tkDate)}</td></tr>`;
-            });]]></search>
-<replace><![CDATA[            selectedIds.forEach(id => {
-                const t = ticketById.get(String(id));
-                if (!t) return;
-                content += `<tr><td>Ticket</td><td>#${escapeHtml(t.ticket_id)}</td><td><b>${escapeHtml(t.customer_name)}</b><br>${escapeHtml(t.customer_phone)}</td><td>${escapeHtml(t.subject)}</td><td>${escapeHtml(t.service_address)}</td><td>${escapeHtml(t.created_at)}</td></tr>`;
-            });
-            selectedTaskIds.forEach(id => {
-                const tk = taskById.get(String(id));
-                if (!tk) return;
-                const tkDate = tk.last_status_changed || tk.created_at || tk.scheduled_from || 'Unscheduled';
-                content += `<tr style="background:#fffbeb"><td>Task</td><td>#${escapeHtml(tk.task_id)}</td><td><b>${escapeHtml(tk.customer_name)}</b><br>${escapeHtml(tk.customer_phone)}</td><td>${escapeHtml(tk.title)}</td><td>${escapeHtml(tk.address)}</td><td>${escapeHtml(tkDate)}</td></tr>`;
-            });]]></replace>
-</patch>
-<patch path="tests/test_browser_to_navigate.py">
-<search><![CDATA[                page.click("#recommendBtn")
-                page.wait_for_timeout(250)
-                rec_open = not page.locator("#recommendPanel").evaluate("el => el.classList.contains('hidden')")
-                rec_summary = page.locator("#routeSummary").inner_text().strip()
-                report(
-                    "ticket_map.php smart dispatch SUGGEST panel",
-                    rec_open and len(rec_summary) > 0,
-                    f"summary={rec_summary!r}",
-                )
+// --- Optional: Common WiFi SSID prefix in service Notes ---
+// If your customers' WiFi SSIDs share a standard prefix (e.g. 'wizwireless')
+// followed by the password after a space, separator (: / = , ;), or newline,
+// set WIFI_SSID_PREFIX (string, comma-separated list, or array).
+// Note: hyphens stay inside SSIDs (e.g. 'wizwireless-123').
+// Leave commented out if not used.
+// define('WIFI_SSID_PREFIX', 'wizwireless');
 
-                add_btn = page.locator("#recommendList button:has-text('+ Add')").first
-                if add_btn.count() > 0:
-                    add_btn.click()
-                    page.wait_for_timeout(250)
-                    sel_added = page.locator("#selectedCount").inner_text().strip()
-                    report(
-                        "ticket_map.php SUGGEST +Add recalculates selection",
-                        sel_added == "2",
-                        f"after_add={sel_added}",
-                    )]]></search>
-<replace><![CDATA[                page.click("#recommendBtn")
-                page.wait_for_timeout(250)
-                page.select_option("#recommendMaxDetour", "9999")
-                page.wait_for_timeout(250)
-                rec_open = not page.locator("#recommendPanel").evaluate("el => el.classList.contains('hidden')")
-                rec_summary = page.locator("#routeSummary").inner_text().strip()
-                report(
-                    "ticket_map.php smart dispatch SUGGEST panel",
-                    rec_open and len(rec_summary) > 0,
-                    f"summary={rec_summary!r}",
-                )
+// --- Optional: Words/phrases to strip from Dispatch List & Calendar text ---
+// Case-insensitive comma-separated list (or array). Whole-word match for
+// alphanumeric entries. WiFi SSIDs, passwords, and URLs are not modified.
+// define('DISPATCH_REDACT_WORDS', 'exampleword, anotherword');
 
-                add_btn = page.locator("#recommendList button:has-text('+ Add')").first
-                if add_btn.count() > 0:
-                    add_btn.click()
-                    page.wait_for_timeout(250)
-                    sel_added = page.locator("#selectedCount").inner_text().strip()
-                    report(
-                        "ticket_map.php SUGGEST +Add recalculates selection",
-                        sel_added == "2",
-                        f"after_add={sel_added}",
-                    )
-                else:
-                    report("ticket_map.php SUGGEST +Add recalculates selection", True, "skipped (0 other geocoded stops)")]]></replace>
-</patch>
-</payload>
+// --- Optional: custom customer fields ---
+// Custom fields are ONLY read when explicitly configured here.
+// - CUSTOM_ATTRIBUTES maps Splynx customer additional_attributes keys to
+//   output keys saved into the service data store by splynx_exporter_cli.php
+//   (and used by dispatch_info_api.php as a fallback).
+// - DISPATCH_EXTRA_FIELDS maps Splynx attribute keys to display labels shown
+//   in the Dispatch List "WiFi / Unit" column and calendar descriptions.
+// define('CUSTOM_ATTRIBUTES', [
+//     'contact_2_name'   => 'contact_2_name',
+//     'contact_2_phone'  => 'contact_2_phone',
+// ]);
+// define('DISPATCH_EXTRA_FIELDS', [
+//     'unit'   => 'Unit',
+//     'unit_2' => 'Unit 2',
+//     'unit_3' => 'Unit 3',
+//     'unit_4' => 'Unit 4',
+// ]);

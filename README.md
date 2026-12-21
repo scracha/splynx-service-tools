@@ -30,19 +30,21 @@ Displays all open Splynx tickets and tasks on an interactive Google Map with fil
 - **`task_exporter_cli.php`** — Cron job that exports open tasks with geocoded locations
 - **`ticket_api.php`** / **`task_api.php`** — JSON endpoints serving exported ticket/task data
 
-### Splynx Admin Integration ("Nearby Tickets" Button)
+### Splynx Admin Integration ("Nearby Tickets" & "+GCal" Buttons)
 
-You can add a "Nearby Tickets" button directly into the Splynx ticket view header so technicians and dispatchers can launch the dispatch map for any ticket in one click.
+You can add "Nearby Tickets" and "+GCal" buttons directly into the Splynx ticket view header so technicians and dispatchers can launch the dispatch map or add the ticket straight to Google Calendar in one click.
 
 1. In Splynx Admin, navigate to **Config** &rarr; **Main** &rarr; **Site customization** &rarr; **Admin portal** &rarr; **Custom JavaScript**.
-2. Paste the following snippet, replacing `https://dispatch.yourisp.com/ticket_map.php` with your actual URL:
+2. Paste the contents of [`splynx_admin_custom.js.example`](splynx_admin_custom.js.example) (also shown below), updating `BASE_URL` to your `splynx-service` URL:
 
 ```javascript
 (function () {
-    // Set this to your dispatch map URL
-    var DISPATCH_MAP_URL = 'https://dispatch.yourisp.com/ticket_map.php';
+    // Set this to your splynx-service base URL (no trailing slash)
+    var BASE_URL = 'https://dispatch.yourisp.com';
+    var DISPATCH_MAP_URL = BASE_URL + '/ticket_map.php';
+    var GCAL_TICKET_URL  = BASE_URL + '/gcal_ticket.php';
 
-    function injectNearbyButton() {
+    function injectTicketButtons() {
         var path = window.location.pathname || '';
         if (path.indexOf('/admin/tickets/') === -1) return;
 
@@ -56,40 +58,54 @@ You can add a "Nearby Tickets" button directly into the Splynx ticket view heade
             if (pMatch) ticketId = pMatch[1];
         }
 
-        if (!ticketId || document.getElementById('wiz-nearby-tickets-btn')) return;
+        if (!ticketId) return;
 
         // Target the Splynx ticket action bar
         var toolbar = document.querySelector('.ticket-info-head .panel-actions')
                    || document.querySelector('.page-header .pull-right, .ticket-actions, .content-header .btn-group');
         if (!toolbar) return;
 
-        var btn = document.createElement('a');
-        btn.id = 'wiz-nearby-tickets-btn';
-        btn.className = 'btn btn-warning btn-sm';
-        btn.href = DISPATCH_MAP_URL + '?ticket_id=' + encodeURIComponent(ticketId);
-        btn.textContent = 'Nearby Tickets';
-        btn.title = 'Open Smart Dispatch Map for this ticket';
-        btn.onclick = function (e) {
-            e.preventDefault();
-            // Using a named target reuses and focuses the existing dispatch tab
-            window.open(btn.href, 'splynx_dispatch_map');
-            return false;
-        };
+        if (!document.getElementById('wiz-nearby-tickets-btn')) {
+            var btn = document.createElement('a');
+            btn.id = 'wiz-nearby-tickets-btn';
+            btn.className = 'btn btn-warning btn-sm';
+            btn.href = DISPATCH_MAP_URL + '?ticket_id=' + encodeURIComponent(ticketId);
+            btn.textContent = 'Nearby Tickets';
+            btn.title = 'Open Smart Dispatch Map for this ticket';
+            btn.onclick = function (e) {
+                e.preventDefault();
+                // Using a named target reuses and focuses the existing dispatch tab
+                window.open(btn.href, 'splynx_dispatch_map');
+                return false;
+            };
+            toolbar.appendChild(btn);
+        }
 
-        toolbar.appendChild(btn);
+        if (!document.getElementById('wiz-gcal-ticket-btn')) {
+            var gbtn = document.createElement('a');
+            gbtn.id = 'wiz-gcal-ticket-btn';
+            gbtn.className = 'btn btn-primary btn-sm';
+            gbtn.style.marginLeft = '4px';
+            gbtn.href = GCAL_TICKET_URL + '?ticket_id=' + encodeURIComponent(ticketId);
+            gbtn.target = '_blank';
+            gbtn.rel = 'noopener noreferrer';
+            gbtn.textContent = '+GCal';
+            gbtn.title = 'Add this ticket to Google Calendar';
+            toolbar.appendChild(gbtn);
+        }
     }
 
     function startObserver() {
-        injectNearbyButton();
+        injectTicketButtons();
         if (window.MutationObserver && document.body) {
             var obs = new MutationObserver(function () {
-                injectNearbyButton();
+                injectTicketButtons();
             });
             obs.observe(document.body, { childList: true, subtree: true });
         }
         if (window.jQuery) {
             window.jQuery(document).on('pjax:end ajaxComplete', function () {
-                setTimeout(injectNearbyButton, 150);
+                setTimeout(injectTicketButtons, 150);
             });
         }
     }
@@ -102,7 +118,9 @@ You can add a "Nearby Tickets" button directly into the Splynx ticket view heade
 })();
 ```
 
-3. Save the configuration. When viewing any ticket in Splynx, the **Nearby Tickets** button will appear in the action toolbar next to *Reply* / *Add note*. Clicking it opens (or focuses) the dispatch map, selects the ticket, and opens the Smart Dispatch drawer.
+3. Save the configuration. When viewing any ticket in Splynx, both **Nearby Tickets** and **+GCal** appear in the action toolbar next to *Reply* / *Add note*:
+   - **Nearby Tickets** opens (or focuses) the dispatch map, selects the ticket, and opens the Smart Dispatch drawer.
+   - **+GCal** opens `gcal_ticket.php` to create a pre-filled Google Calendar event (+30 min default, WiFi/notes/custom fields/redaction applied); if multiple active services match ambiguously, it prompts you to pick which service to add.
 
 ### Customer Communication
 
@@ -204,6 +222,10 @@ python tests/test_browser_to_navigate.py --url http://your-splynx-host/splynx-se
 | `task_exporter_cli.php` | Task exporter (cron) |
 | `ticket_api.php` | Ticket data JSON endpoint |
 | `task_api.php` | Task data JSON endpoint |
+| `dispatch_info_helpers.php` | Shared service/WiFi/notes/custom-fields resolver & 24h cache |
+| `dispatch_info_api.php` | JSON endpoint returning service WiFi/notes/custom-fields for Dispatch List |
+| `gcal_ticket.php` | Direct Google Calendar redirect (with service picker when ambiguous) |
+| `splynx_admin_custom.js.example` | Example Splynx Admin Custom JS adding Nearby Tickets and +GCal buttons |
 | `customer_cache.php` | Inactive customer cache with geocoding |
 | `message_customers.php` | Bulk SMS/email sender |
 | `send_email.php` | Email endpoint |
