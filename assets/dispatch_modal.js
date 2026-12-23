@@ -11,6 +11,19 @@ let dispatchLegs = [];
 let dispatchLegsSeq = 0;
 const dispatchLegsCache = new Map();
 let dispatchRowOverrides = {};
+const expandedMobileCardKeys = new Set();
+
+function toggleDispatchMobileCard(idx) {
+    const row = dispatchModalRows[idx];
+    if (!row) return;
+    if (expandedMobileCardKeys.has(row.key)) {
+        expandedMobileCardKeys.delete(row.key);
+    } else {
+        expandedMobileCardKeys.add(row.key);
+    }
+    const card = document.getElementById(`dispatch-tile-${idx}`);
+    if (card) card.classList.toggle('expanded', expandedMobileCardKeys.has(row.key));
+}
 
 function stripRedactedWords(str) {
     let out = String(str ?? '');
@@ -291,6 +304,25 @@ function computeDispatchSchedule(dateYmd, startTimeStr) {
             hasOverride
         };
     });
+}
+
+function buildAddressMapUrl(row) {
+    const cleaned = stripRedactedWords(row.address || '');
+    if (Number.isFinite(+row.lat) && Number.isFinite(+row.lng) && !(+row.lat === 0 && +row.lng === 0)) {
+        return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${+row.lat},${+row.lng}`)}`;
+    }
+    if (cleaned) {
+        return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleaned)}`;
+    }
+    return '';
+}
+
+function buildAddressLinkHtml(row, cls) {
+    const cleaned = stripRedactedWords(row.address || '');
+    if (!cleaned) return '';
+    const mapUrl = buildAddressMapUrl(row);
+    if (!mapUrl) return escapeHtml(cleaned);
+    return `<a href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="${cls}">${escapeHtml(cleaned)}</a>`;
 }
 
 function buildDispatchRouteUrl() {
@@ -598,7 +630,7 @@ function renderDispatchModalRows() {
             <td class="border border-slate-300 px-2.5 py-2 whitespace-nowrap">${idHtml}</td>
             <td class="border border-slate-300 px-2.5 py-2">${custHtml}<br><span class="text-slate-600">${escapeHtml(row.phone)}</span></td>
             <td class="border border-slate-300 px-2.5 py-2">${escapeHtml(stripRedactedWords(row.subject))}</td>
-            <td class="border border-slate-300 px-2.5 py-2">${escapeHtml(stripRedactedWords(row.address))}${serviceSelectHtml}${matchBadge}</td>
+            <td class="border border-slate-300 px-2.5 py-2">${buildAddressLinkHtml(row, 'text-blue-600 hover:underline')}${serviceSelectHtml}${matchBadge}</td>
             <td class="border border-slate-300 px-2.5 py-2" id="dispatch-info-cell-${idx}">${formatDispatchInfoHtml(info, idx, false)}</td>
             <td class="border border-slate-300 px-2.5 py-2 whitespace-nowrap">${escapeHtml(row.ageFormatted)}</td>
             <td class="border border-slate-300 px-2.5 py-2 whitespace-nowrap">${calTimeHtml}</td>
@@ -607,6 +639,99 @@ function renderDispatchModalRows() {
             </td>
         </tr>`;
     }).join('');
+
+    // Render compact expandable tiles for mobile viewports
+    const mobileWrap = document.getElementById('dispatchMobileCards');
+    if (mobileWrap) {
+        mobileWrap.innerHTML = dispatchModalRows.map((row, idx) => {
+            const info = dispatchInfoCache[row.key];
+            const sched = schedule[idx];
+            const isExpanded = expandedMobileCardKeys.has(row.key);
+            const leg = dispatchLegs[idx];
+            const legDiv = leg
+                ? `<div class="dispatch-tile-leg">&darr; Drive ${leg.fromLabel ? `from ${escapeHtml(leg.fromLabel)}` : 'from previous stop'}: <b>${escapeHtml(leg.text)}</b></div>`
+                : '';
+            const idHtml = row.itemUrl
+                ? `<a href="${escapeHtml(row.itemUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="text-blue-600 hover:underline font-bold">#${escapeHtml(row.id)}</a>`
+                : `<span class="font-bold">#${escapeHtml(row.id)}</span>`;
+            const custHtml = row.customerUrl
+                ? `<a href="${escapeHtml(row.customerUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="text-blue-700 hover:underline font-bold text-sm">${escapeHtml(row.customer)}</a>`
+                : `<b class="text-sm text-slate-900">${escapeHtml(row.customer)}</b>`;
+            const cleanPhone = String(row.phone || '').replace(/[^0-9+]/g, '');
+            const phoneHtml = (row.phone && row.phone !== 'N/A' && cleanPhone)
+                ? `<a href="tel:${escapeHtml(cleanPhone)}" onclick="event.stopPropagation()" class="text-xs font-semibold text-emerald-700 underline">${escapeHtml(row.phone)}</a>`
+                : `<span class="text-xs text-slate-400">${escapeHtml(row.phone || 'No phone')}</span>`;
+            const timePill = sched.isAllDay
+                ? `<span class="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">${escapeHtml(sched.dateLabel)} All Day</span>`
+                : `<span class="text-[10px] font-bold bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">${escapeHtml(sched.timeLabel)}</span>`;
+            const matchBadge = (row.matchReason === 'ip' || row.matchReason === 'address' || row.matchReason === 'description')
+                ? ` <span class="text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-emerald-100 text-emerald-800">matched ${escapeHtml(row.matchReason)}</span>`
+                : '';
+
+            let serviceSelectHtml = '';
+            if (info && Array.isArray(info.services) && info.services.length > 1) {
+                const activeSid = String(info.service_id || '');
+                const opts = info.services.map(svc => {
+                    const sid = String(svc.id || '');
+                    const descClean = stripRedactedWords(svc.description || '');
+                    const addrClean = stripRedactedWords(svc.address || '');
+                    const streetOnly = addrClean ? addrClean.split(',')[0].trim() : '';
+                    let mainText = (descClean && streetOnly && descClean.toLowerCase().includes(streetOnly.toLowerCase()))
+                        ? descClean
+                        : ((descClean && streetOnly) ? `${descClean} | ${streetOnly}` : (descClean || streetOnly || 'No address'));
+                    if (mainText.length > 50) mainText = mainText.slice(0, 50) + '...';
+                    const ipPart = svc.ipv4 ? ` (${svc.ipv4})` : '';
+                    return `<option value="${escapeHtml(sid)}"${sid === activeSid ? ' selected' : ''}>#${escapeHtml(sid)} - ${escapeHtml(mainText + ipPart)}</option>`;
+                }).join('');
+                serviceSelectHtml = `<div class="mb-2"><label class="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">Service</label><select onchange="onDispatchServiceChange(${idx}, this.value)" onclick="event.stopPropagation()" class="w-full border border-slate-300 rounded px-2 py-1 bg-white text-xs text-slate-800">${opts}</select></div>`;
+            }
+
+            const rowTimeSet = new Set();
+            if (!sched.isAllDay && sched.startHHMM) rowTimeSet.add(sched.startHHMM);
+            for (let h = 8; h <= 17; h++) {
+                rowTimeSet.add(`${String(h).padStart(2, '0')}:00`);
+                rowTimeSet.add(`${String(h).padStart(2, '0')}:30`);
+            }
+            const rowTimeOptions = Array.from(rowTimeSet).sort()
+                .map(tv => `<option value="${tv}"${!sched.isAllDay && sched.startHHMM === tv ? ' selected' : ''}>${tv}</option>`)
+                .join('') + `<option value="allday"${sched.isAllDay ? ' selected' : ''}>All Day</option>`;
+            const ovBorder = sched.hasOverride ? 'border-blue-400 bg-blue-50/40' : 'border-slate-300 bg-white';
+            const resetOvBtn = sched.hasOverride
+                ? `<button type="button" onclick="event.stopPropagation(); clearDispatchRowOverride(${idx})" class="text-xs text-blue-600 font-bold px-1" title="Reset to cascaded time">&times;</button>`
+                : '';
+
+            return `${legDiv}
+            <div id="dispatch-tile-${idx}" class="dispatch-tile${row.kind === 'task' ? ' is-task' : ''}${isExpanded ? ' expanded' : ''}">
+                <div class="dispatch-tile-main" onclick="toggleDispatchMobileCard(${idx})">
+                    <div class="min-w-0 flex-1 space-y-0.5">
+                        <div class="flex flex-wrap items-center gap-1.5">${custHtml} ${timePill}</div>
+                        <div class="text-xs font-medium text-slate-800">${escapeHtml(stripRedactedWords(row.subject))}</div>
+                        <div>${phoneHtml}</div>
+                        <div class="text-xs text-slate-600">${buildAddressLinkHtml(row, 'text-blue-600 hover:underline')}${matchBadge}</div>
+                    </div>
+                    <div class="dispatch-tile-actions">
+                        <button type="button" onclick="event.stopPropagation(); openSingleStopGCal(${idx})" class="dispatch-row-gcal dispatch-gcal-icon-btn" title="Add to Google Calendar" aria-label="Add to Google Calendar">
+                            <span class="material-icons text-[18px]">event</span>
+                        </button>
+                        <span class="material-icons dispatch-tile-chevron">expand_more</span>
+                    </div>
+                </div>
+                <div class="dispatch-tile-details space-y-2">
+                    <div class="flex items-center justify-between text-xs">
+                        <span>${idHtml} &middot; <span class="text-slate-600">${escapeHtml(row.ageFormatted)}</span></span>
+                        <span class="text-[10px] text-slate-500">Tap header to collapse</span>
+                    </div>
+                    ${serviceSelectHtml}
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <input type="date" value="${escapeHtml(sched.dateYmd)}" onclick="event.stopPropagation()" onchange="onDispatchRowDateChange(${idx}, this.value)" class="border rounded px-2 py-1 text-xs ${ovBorder}">
+                        <select onclick="event.stopPropagation()" onchange="onDispatchRowTimeChange(${idx}, this.value)" class="border rounded px-2 py-1 text-xs font-semibold ${ovBorder}">${rowTimeOptions}</select>
+                        ${resetOvBtn}
+                    </div>
+                    <div class="p-2 rounded bg-white border border-slate-200">${formatDispatchInfoHtml(info, idx, false)}</div>
+                </div>
+            </div>`;
+        }).join('');
+    }
 }
 
 function setDispatchPrintLoading(isLoading) {
@@ -1028,7 +1153,7 @@ function executeDispatchPrint() {
         const bgStyle = row.kind === 'task' ? ' style="background:#fffbeb"' : '';
         const idHtml = row.itemUrl ? `<a href="${escapeHtml(row.itemUrl)}">#${escapeHtml(row.id)}</a>` : `#${escapeHtml(row.id)}`;
         const custHtml = row.customerUrl ? `<a href="${escapeHtml(row.customerUrl)}"><b>${escapeHtml(row.customer)}</b></a>` : `<b>${escapeHtml(row.customer)}</b>`;
-        content += `<tr${bgStyle}><td>${idHtml}</td><td>${custHtml}<br>${escapeHtml(row.phone)}</td><td>${escapeHtml(stripRedactedWords(row.subject))}</td><td>${escapeHtml(stripRedactedWords(row.address))}</td><td>${infoHtml}</td><td>${escapeHtml(row.ageFormatted)}</td><td>${calTimeHtml}</td></tr>`;
+        content += `<tr${bgStyle}><td>${idHtml}</td><td>${custHtml}<br>${escapeHtml(row.phone)}</td><td>${escapeHtml(stripRedactedWords(row.subject))}</td><td>${buildAddressLinkHtml(row, '')}</td><td>${infoHtml}</td><td>${escapeHtml(row.ageFormatted)}</td><td>${calTimeHtml}</td></tr>`;
     });
     win.document.write(content + '</table></body></html>');
     win.document.close();
@@ -1111,6 +1236,7 @@ function printSelected() {
     if (!dispatchModalRows.length) return alert('Select tickets or tasks.');
     dispatchInfoCache = {};
     dispatchRowOverrides = {};
+    expandedMobileCardKeys.clear();
     dispatchLegsSeq++;
     dispatchLegs = new Array(dispatchModalRows.length).fill(null);
     document.getElementById('dispatchModalCount').textContent = dispatchModalRows.length;

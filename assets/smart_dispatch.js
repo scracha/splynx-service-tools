@@ -81,12 +81,65 @@ function toggleStartEditor() {
     if (row) row.classList.toggle('hidden');
 }
 
+let recommendHiddenForPick = false;
+
+function toggleRecommendOptions() {
+    const panel = document.getElementById('recommendPanel');
+    if (panel) panel.classList.toggle('options-open');
+}
+
+function onMobileOriginChange(val) {
+    const sel = document.getElementById('mobileOriginSelect');
+    if (!val) return;
+    if (sel) sel.value = '';
+    if (val === 'nearme') {
+        useCurrentLocationForDispatch();
+    } else if (val === 'work') {
+        resetDispatchOrigin();
+    } else if (val === 'pick') {
+        togglePickOriginMode();
+    } else if (val === 'search') {
+        useSearchAsOrigin();
+    } else if (val === 'custom') {
+        const row = document.getElementById('startEditorRow');
+        if (row) {
+            row.classList.remove('hidden');
+            const inp = document.getElementById('customStartInput');
+            if (inp) setTimeout(() => inp.focus(), 50);
+        }
+    }
+}
+
+function showMapPickBanner() {
+    const container = document.getElementById('mapContainer');
+    if (!container || document.getElementById('mapPickBanner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'mapPickBanner';
+    banner.className = 'map-pick-banner no-print';
+    banner.innerHTML = '<span>Tap map to set start point</span><button type="button" onclick="cancelPickOriginMode()">Cancel</button>';
+    container.appendChild(banner);
+}
+
+function hideMapPickBanner() {
+    const banner = document.getElementById('mapPickBanner');
+    if (banner) banner.remove();
+}
+
 function cancelPickOriginMode() {
     if (pickOriginListener) {
         google.maps.event.removeListener(pickOriginListener);
         pickOriginListener = null;
     }
     if (map) map.setOptions({ draggableCursor: null });
+    hideMapPickBanner();
+    if (recommendHiddenForPick) {
+        recommendHiddenForPick = false;
+        const panel = document.getElementById('recommendPanel');
+        if (panel) {
+            panel.classList.remove('hidden');
+            syncRecommendBtnLabel(true);
+        }
+    }
     const btn = document.getElementById('pickOriginBtn');
     if (btn) {
         btn.textContent = 'Pick on map';
@@ -107,11 +160,61 @@ function togglePickOriginMode() {
         btn.classList.remove('text-emerald-700');
         btn.classList.add('bg-emerald-600', 'text-white');
     }
+    // On mobile, temporarily hide the bottom-docked panel so the full map is tappable
+    if (isMobileViewport()) {
+        const panel = document.getElementById('recommendPanel');
+        if (panel && !panel.classList.contains('hidden')) {
+            panel.classList.add('hidden');
+            recommendHiddenForPick = true;
+        }
+        const filterPanel = document.getElementById('filterPanel');
+        const listPanel = document.getElementById('listPanel');
+        if (filterPanel) filterPanel.classList.add('panel-collapsed');
+        if (listPanel) listPanel.classList.add('panel-collapsed');
+    }
+    showMapPickBanner();
     map.setOptions({ draggableCursor: 'crosshair' });
     pickOriginListener = map.addListener('click', (e) => {
-        setCustomOrigin(e.latLng.lat(), e.latLng.lng(), 'Map Pin');
+        if (!e || !e.latLng) return;
+        const lat = typeof e.latLng.lat === 'function' ? e.latLng.lat() : +e.latLng.lat;
+        const lng = typeof e.latLng.lng === 'function' ? e.latLng.lng() : +e.latLng.lng;
         cancelPickOriginMode();
+        setCustomOrigin(lat, lng, 'Map Pin');
     });
+}
+
+function useCurrentLocationForDispatch() {
+    const btn = document.getElementById('nearMeOriginBtn');
+    if (btn) btn.disabled = true;
+    getCurrentUserLocation(
+        (loc) => {
+            if (btn) btn.disabled = false;
+            if (map) {
+                placeUserLocationMarker(loc);
+                map.panTo({ lat: loc.lat, lng: loc.lng });
+                if (map.getZoom() < 12) map.setZoom(12);
+            }
+            if (isMobileViewport()) {
+                const filterPanel = document.getElementById('filterPanel');
+                const listPanel = document.getElementById('listPanel');
+                const header = document.getElementById('appHeader');
+                if (filterPanel) filterPanel.classList.add('panel-collapsed');
+                if (listPanel) listPanel.classList.add('panel-collapsed');
+                if (header) header.classList.remove('mobile-menu-open');
+            }
+            setCustomOrigin(loc.lat, loc.lng, 'My Location');
+            const panel = document.getElementById('recommendPanel');
+            if (panel && panel.classList.contains('hidden')) {
+                openRecommendPanel();
+            } else {
+                recalcSuggestions();
+            }
+        },
+        (msg) => {
+            if (btn) btn.disabled = false;
+            alert(msg);
+        }
+    );
 }
 
 function useSearchAsOrigin() {
@@ -501,7 +604,7 @@ function requestRouteDriveMetrics(routeKey, origin, orderedStops, roundTrip, bas
         lastRouteMetrics = { key: routeKey, durationSec: metrics.durationSec, distanceM: metrics.distanceM };
         const kmStr = (metrics.distanceM / 1000).toFixed(1);
         if (summaryEl) {
-            summaryEl.textContent = `${origin.label}: ${orderedStops.length} stop(s), Drive ${formatDurationSec(metrics.durationSec)} (${kmStr} km)${curSuffix || ''}`;
+            summaryEl.textContent = `${orderedStops.length} stop(s), Drive ${formatDurationSec(metrics.durationSec)} (${kmStr} km)${curSuffix || ''}`;
         }
         drawRouteOverlays(origin, orderedStops, roundTrip, metrics.roadPath);
         renderSelectedStopsList(orderedStops);
@@ -896,7 +999,7 @@ function recalcSuggestions() {
     const shown = scored.slice(0, 50);
 
     const skipNote = skippedNoAddr > 0 ? ` (${skippedNoAddr} without address excluded)` : '';
-    const capNote = scored.length > 50 ? ` | Showing top 50 of ${scored.length}` : ` | ${scored.length} match(es)`;
+    const capNote = '';
     if (selected.length === 0) {
         directionsReqSeq++;
         inFlightRouteKey = null;
@@ -908,7 +1011,7 @@ function recalcSuggestions() {
     } else {
         const distText = roundTrip ? `~${totalRoundTripKm.toFixed(1)} km straight-line round-trip` : `~${totalOneWayKm.toFixed(1)} km straight-line one-way`;
         const extraSuffix = `${skipNote}${capNote}`;
-        const baseSummaryText = `${origin.label}: ${orderedStops.length} stop(s), ${distText}${extraSuffix}`;
+        const baseSummaryText = `${orderedStops.length} stop(s), ${distText}${extraSuffix}`;
         summaryEl.textContent = baseSummaryText;
         const routeKey = `${(+origin.lat).toFixed(5)},${(+origin.lng).toFixed(5)}|${roundTrip ? 1 : 0}|${orderedStops.map(s => `${s.kind}:${s.id}`).join(',')}`;
         const prevMetrics = lastRouteMetrics;

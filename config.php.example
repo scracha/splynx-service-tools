@@ -19,8 +19,19 @@ $splynxAdminUrL = $splynxCustomerURL;
 $splynxAdminUrl = $splynxCustomerURL;
 
 // --- Google Maps / Routes ---
-// Enable Maps JavaScript API, Geocoding API and Routes API for this key.
-$googleApiKey = 'your_google_maps_api_key';
+// Server-side key (used by PHP geocoding in customer_cache.php).
+// Restrict by IP addresses (your server's public IP); enable Geocoding API.
+$googleApiKey = 'your_server_ip_restricted_google_api_key';
+
+// Browser-side key (used by ticket_map.php, batch_lookup.php, render_map.php).
+// Restrict by Websites (HTTP referrers), e.g. http://splynx.local/*
+// Enable Maps JavaScript API, Geocoding API, and Routes API.
+// Falls back to $googleApiKey if left empty or commented out.
+$googleMapsBrowserKey = 'your_browser_referrer_restricted_google_api_key';
+
+// Optional: Google Cloud JavaScript Map ID for AdvancedMarkerElement styling
+// (defaults to 'DEMO_MAP_ID' if left empty or commented out).
+// $googleMapId = 'your_google_map_id';
 
 // --- Dispatch Map (ticket_map.php) ---
 $dashboardTitle = 'NOC Dispatch Map';

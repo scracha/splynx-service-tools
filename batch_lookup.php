@@ -6,10 +6,10 @@
 
 // --- FIX: Use 'global' to access the variables defined in config.php ---
 // Assuming config.php defines: $googleApiKey, $splynxAdminUrl (and others if used)
-global $googleApiKey, $splynxAdminUrl;
+global $googleApiKey, $googleMapsBrowserKey, $splynxAdminUrl;
 
-// Ensure variables are set, providing a fallback empty string
-$googleApiKey = $googleApiKey ?? '';
+// Use browser-restricted key for Google Maps JS API, falling back to $googleApiKey
+$browserMapsKey = !empty($googleMapsBrowserKey) ? (string)$googleMapsBrowserKey : (string)($googleApiKey ?? '');
 $splynxAdminUrl = $splynxAdminUrL ?? '';
 ?>
 <!DOCTYPE html>
@@ -177,7 +177,7 @@ $splynxAdminUrl = $splynxAdminUrL ?? '';
          */
         
         // PHP securely injects the Google API Key, API URL, and Splynx Admin URL
-        const GOOGLE_API_KEY = "<?php echo htmlspecialchars($googleApiKey); ?>";
+        const GOOGLE_API_KEY = "<?php echo htmlspecialchars($browserMapsKey, ENT_QUOTES, 'UTF-8'); ?>";
         const API_URL = 'api.php'; 
         const SPLYX_ADMIN_URL = "<?php echo htmlspecialchars($splynxAdminUrl); ?>"; // New Admin URL
         

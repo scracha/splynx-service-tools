@@ -4,6 +4,39 @@ const _cfg = window.DISPATCH_CONFIG || {};
 const WORK_DEFAULT = _cfg.workOrigin || { lat: -41.28889, lng: 174.77722, label: 'Work' };
 const GEOCODE_REGION = _cfg.geocodeRegion || 'nz';
 const GOOGLE_MAP_ID = _cfg.mapId || 'DEMO_MAP_ID';
+
+function showMapErrorBanner(msg) {
+    const container = document.getElementById('mapContainer');
+    if (!container) return;
+    let banner = document.getElementById('mapErrorBanner');
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'mapErrorBanner';
+        banner.className = 'no-print';
+        banner.style.cssText = 'position:absolute;bottom:12px;left:12px;right:12px;z-index:40;background:#fef2f2;border:1px solid #ef4444;color:#991b1b;padding:8px 12px;border-radius:8px;font-size:12px;box-shadow:0 4px 12px rgba(0,0,0,0.2);';
+        container.appendChild(banner);
+    }
+    const line = document.createElement('div');
+    line.textContent = String(msg);
+    banner.appendChild(line);
+}
+
+window.gm_authFailure = function () {
+    showMapErrorBanner(`Google Maps auth failure on ${window.location.href} (mapId=${GOOGLE_MAP_ID}).`);
+};
+
+(function () {
+    const origErr = console.error;
+    console.error = function (...args) {
+        try {
+            const text = args.map(a => (typeof a === 'string' ? a : (a && a.message ? a.message : ''))).join(' ');
+            if (/Google Maps|MapError|RefererNotAllowed|InvalidKey|ApiNotActivated|BillingNotEnabled|MapId/i.test(text)) {
+                showMapErrorBanner(text);
+            }
+        } catch (e) {}
+        return origErr.apply(console, args);
+    };
+})();
 const DISPATCH_INFO_COL_LABEL = _cfg.dispatchInfoColLabel || 'WiFi';
 const DISPATCH_REDACT_WORDS = Array.isArray(_cfg.dispatchRedactWords) ? _cfg.dispatchRedactWords : [];
 const tickets = Array.isArray(_cfg.tickets) ? _cfg.tickets : [];
@@ -17,8 +50,167 @@ let taskMarkers = {};
 let selectedIds = new Set();
 let selectedTaskIds = new Set();
 let searchMarker = null;
+let userLocationMarker = null;
+let lastUserLocation = null;
+let mapViewSaveTimer = null;
 let markerCluster = null;
 let activeLayer = 'tickets';
+const MAP_VIEW_STORAGE_KEY = 'ticketMapLastView';
+
+function isMobileViewport() {
+    return window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+}
+
+function updateSelectedCountUi(count) {
+    const el = document.getElementById('selectedCount');
+    if (el) el.innerText = count;
+    const mob = document.getElementById('mobileSelectedCount');
+    if (mob) mob.innerText = count;
+}
+
+function toggleMobileHeaderMenu() {
+    const header = document.getElementById('appHeader');
+    if (header) header.classList.toggle('mobile-menu-open');
+    const searchBox = document.getElementById('mapSearchContainer');
+    if (searchBox) searchBox.classList.remove('mobile-search-open');
+}
+
+function toggleMobileSearch() {
+    const searchBox = document.getElementById('mapSearchContainer');
+    const header = document.getElementById('appHeader');
+    if (!searchBox) return;
+    const isOpen = searchBox.classList.toggle('mobile-search-open');
+    if (isOpen) {
+        if (header) header.classList.remove('mobile-menu-open');
+        const input = document.getElementById('mapSearchInput');
+        if (input) setTimeout(() => input.focus(), 50);
+    }
+}
+
+function initMobileLayout() {
+    if (!isMobileViewport()) return;
+    const filterPanel = document.getElementById('filterPanel');
+    const listPanel = document.getElementById('listPanel');
+    const filterIcon = document.getElementById('filterToggleIcon');
+    const listIcon = document.getElementById('listToggleIcon');
+    if (filterPanel) filterPanel.classList.add('panel-collapsed');
+    if (listPanel) listPanel.classList.add('panel-collapsed');
+    if (filterIcon) filterIcon.textContent = 'chevron_right';
+    if (listIcon) listIcon.textContent = 'chevron_left';
+}
+
+function loadSavedMapView() {
+    try {
+        const raw = localStorage.getItem(MAP_VIEW_STORAGE_KEY);
+        if (!raw) return null;
+        const v = JSON.parse(raw);
+        if (v && Number.isFinite(+v.lat) && Number.isFinite(+v.lng) && Number.isFinite(+v.zoom)) {
+            return { lat: +v.lat, lng: +v.lng, zoom: Math.max(2, Math.min(22, +v.zoom)) };
+        }
+    } catch (e) {}
+    return null;
+}
+
+function scheduleSaveMapView() {
+    if (!map) return;
+    clearTimeout(mapViewSaveTimer);
+    mapViewSaveTimer = setTimeout(() => {
+        try {
+            const c = map.getCenter();
+            const z = map.getZoom();
+            if (!c || !Number.isFinite(z)) return;
+            localStorage.setItem(MAP_VIEW_STORAGE_KEY, JSON.stringify({
+                lat: c.lat(),
+                lng: c.lng(),
+                zoom: z
+            }));
+        } catch (e) {}
+    }, 300);
+}
+
+function getCurrentUserLocation(onSuccess, onError) {
+    if (!navigator.geolocation) {
+        onError('Geolocation is not supported by this browser.');
+        return;
+    }
+    if (window.isSecureContext === false && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        onError('Browser GPS requires HTTPS (or enable chrome://flags/#unsafely-treat-insecure-origin-as-secure for ' + location.origin + ').');
+        return;
+    }
+    navigator.geolocation.getCurrentPosition(
+        (pos) => {
+            lastUserLocation = {
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                accuracy: pos.coords.accuracy,
+                ts: Date.now()
+            };
+            onSuccess(lastUserLocation);
+        },
+        (err) => {
+            let msg = 'Could not get current location.';
+            if (err && err.code === 1) msg = 'Location permission denied. Allow location access for this site in browser settings.';
+            else if (err && err.code === 2) msg = 'Location unavailable (check GPS/signal).';
+            else if (err && err.code === 3) msg = 'Location request timed out. Try again.';
+            onError(msg);
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+    );
+}
+
+function placeUserLocationMarker(loc) {
+    if (!map || !loc) return;
+    const coords = { lat: +loc.lat, lng: +loc.lng };
+    if (userLocationMarker) {
+        setMarkerOnMap(userLocationMarker, null);
+        userLocationMarker = null;
+    }
+    if (hasAdvancedMarkers()) {
+        const dot = document.createElement('div');
+        dot.style.cssText = 'width:18px;height:18px;border-radius:9999px;background:#2563eb;border:3px solid #ffffff;box-shadow:0 0 0 6px rgba(37,99,235,0.28),0 2px 6px rgba(0,0,0,0.3);';
+        userLocationMarker = new google.maps.marker.AdvancedMarkerElement({
+            position: coords,
+            map: map,
+            content: dot,
+            title: 'Your location',
+            zIndex: 9998
+        });
+    } else {
+        userLocationMarker = new google.maps.Marker({
+            position: coords,
+            map: map,
+            title: 'Your location',
+            icon: {
+                path: google.maps.SymbolPath.CIRCLE,
+                scale: 8,
+                fillColor: '#2563eb',
+                fillOpacity: 1,
+                strokeColor: '#ffffff',
+                strokeWeight: 3
+            },
+            zIndex: 9998
+        });
+    }
+}
+
+function locateMe() {
+    const btn = document.getElementById('locateMeBtn');
+    if (btn) btn.classList.add('is-locating');
+    getCurrentUserLocation(
+        (loc) => {
+            if (btn) btn.classList.remove('is-locating');
+            if (map) {
+                placeUserLocationMarker(loc);
+                map.panTo({ lat: loc.lat, lng: loc.lng });
+                map.setZoom(15);
+            }
+        },
+        (msg) => {
+            if (btn) btn.classList.remove('is-locating');
+            alert(msg);
+        }
+    );
+}
 
 let customOrigin = null;
 let workMarker = null;
@@ -64,7 +256,7 @@ function hasAdvancedMarkers() {
 
 function createMapPinElement(fillColor, iconName, strokeColor = '#ffffff', strokeWeight = 1.5) {
     const wrap = document.createElement('div');
-    wrap.style.cssText = 'position:relative;width:32px;height:40px;cursor:pointer;transform:translateY(2px);';
+    wrap.style.cssText = 'position:relative;width:34px;height:42px;cursor:pointer;touch-action:manipulation;transform:translateY(2px);';
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 24 28');
@@ -92,7 +284,7 @@ function createMapPinElement(fillColor, iconName, strokeColor = '#ffffff', strok
 function createMapMarker({ position, mapInstance, fillColor, iconName, strokeColor, strokeWeight, title, zIndex }) {
     if (hasAdvancedMarkers()) {
         const content = createMapPinElement(fillColor, iconName, strokeColor, strokeWeight);
-        const opts = { position, map: mapInstance, content };
+        const opts = { position, map: mapInstance, content, gmpClickable: true };
         if (title) opts.title = title;
         if (zIndex !== undefined) opts.zIndex = zIndex;
         const m = new google.maps.marker.AdvancedMarkerElement(opts);
@@ -227,7 +419,7 @@ function restoreSelectionState() {
         validKeys.forEach(k => {
             if (!orderedRouteKeys.includes(k)) orderedRouteKeys.push(k);
         });
-        document.getElementById('selectedCount').innerText = selectedIds.size + selectedTaskIds.size;
+        updateSelectedCountUi(selectedIds.size + selectedTaskIds.size);
         if (s.panelOpen && (selectedIds.size + selectedTaskIds.size) > 0) {
             openRecommendPanel();
         }
@@ -267,7 +459,7 @@ function applyDeepLinkSelection() {
         }
     }
 
-    document.getElementById('selectedCount').innerText = selectedIds.size + selectedTaskIds.size;
+    updateSelectedCountUi(selectedIds.size + selectedTaskIds.size);
     saveSelectionState();
     openRecommendPanel();
 
@@ -316,9 +508,10 @@ function initMap() {
         });
     }
 
+    const savedView = (!deepLinkTicketId && !deepLinkTaskId) ? loadSavedMapView() : null;
     const mapOpts = {
-        zoom: 11,
-        center: { lat: WORK_DEFAULT.lat, lng: WORK_DEFAULT.lng },
+        zoom: savedView ? savedView.zoom : 11,
+        center: savedView ? { lat: savedView.lat, lng: savedView.lng } : { lat: WORK_DEFAULT.lat, lng: WORK_DEFAULT.lng },
         mapTypeId: 'roadmap'
     };
     if (hasAdvancedMarkers() && GOOGLE_MAP_ID) {
@@ -327,6 +520,7 @@ function initMap() {
         mapOpts.styles = [{ featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] }];
     }
     map = new google.maps.Map(document.getElementById('map'), mapOpts);
+    map.addListener('idle', scheduleSaveMapView);
     const bounds = new google.maps.LatLngBounds();
     const markerArray = [];
 
@@ -402,12 +596,20 @@ function initMap() {
             </div>`
         });
 
-        const clickEvt = hasAdvancedMarkers() ? 'gmp-click' : 'click';
-        marker.addListener(clickEvt, () => {
+        const onTicketMarkerClick = () => {
             closeAllInfoWindows();
             openMarkerInfo(markers[t.ticket_id]);
-            scrollSidebarTo(t.ticket_id);
-        });
+            if (isMobileViewport()) {
+                if (map) map.panTo(markers[t.ticket_id].pos);
+            } else {
+                scrollSidebarTo(t.ticket_id);
+            }
+        };
+        if (hasAdvancedMarkers()) {
+            marker.addEventListener('gmp-click', onTicketMarkerClick);
+        } else {
+            marker.addListener('click', onTicketMarkerClick);
+        }
 
         markers[t.ticket_id] = { marker, pos, ticket: t, infoWindow: info, visible: true };
         markerArray.push(marker);
@@ -467,12 +669,20 @@ function initMap() {
             </div>`
         });
 
-        const clickEvt = hasAdvancedMarkers() ? 'gmp-click' : 'click';
-        marker.addListener(clickEvt, () => {
+        const onTaskMarkerClick = () => {
             closeAllInfoWindows();
             openMarkerInfo(taskMarkers[tk.task_id]);
-            scrollTaskSidebarTo(tk.task_id);
-        });
+            if (isMobileViewport()) {
+                if (map) map.panTo(taskMarkers[tk.task_id].pos);
+            } else {
+                scrollTaskSidebarTo(tk.task_id);
+            }
+        };
+        if (hasAdvancedMarkers()) {
+            marker.addEventListener('gmp-click', onTaskMarkerClick);
+        } else {
+            marker.addListener('click', onTaskMarkerClick);
+        }
 
         taskMarkers[tk.task_id] = { marker, pos, task: tk, infoWindow: info, visible: true };
         markerArray.push(marker);
@@ -489,11 +699,16 @@ function initMap() {
                         const badge = document.createElement('div');
                         badge.style.cssText = 'width:46px;height:46px;border-radius:9999px;background:#3b82f6;border:3px solid #ffffff;color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.3);cursor:pointer;';
                         badge.textContent = String(count);
-                        return new google.maps.marker.AdvancedMarkerElement({
+                        const clusterMarker = new google.maps.marker.AdvancedMarkerElement({
                             position,
                             content: badge,
                             zIndex: 10000 + count
                         });
+                        // Delegate markerclusterer's internal addListener('click') to gmp-click
+                        clusterMarker.addListener = function (evt, fn) {
+                            this.addEventListener(evt === 'click' ? 'gmp-click' : evt, fn);
+                        };
+                        return clusterMarker;
                     }
                     return new google.maps.Marker({
                         position,
@@ -514,7 +729,7 @@ function initMap() {
         });
     }
 
-    if (tickets.length && !deepLinkTicketId && !deepLinkTaskId) map.fitBounds(bounds);
+    if (tickets.length && !deepLinkTicketId && !deepLinkTaskId && !savedView) map.fitBounds(bounds);
     loadCustomOrigin();
     restoreSelectionState();
     applyFilters();
@@ -677,6 +892,10 @@ function placeSearchMarker(location) {
         searchMarker = new google.maps.Marker({ position: coords, map: map, animation: google.maps.Animation.DROP });
     }
     searchMarker._pos = coords;
+    if (isMobileViewport()) {
+        const searchBox = document.getElementById('mapSearchContainer');
+        if (searchBox) searchBox.classList.remove('mobile-search-open');
+    }
 }
 
 function toggleHighlight(id) {
@@ -701,7 +920,7 @@ function toggleHighlight(id) {
         if (checkbox) checkbox.checked = true;
         if (m) setMarkerSelectedStyle(m, '#3b82f6', 3.5);
     }
-    document.getElementById('selectedCount').innerText = selectedIds.size + selectedTaskIds.size;
+    updateSelectedCountUi(selectedIds.size + selectedTaskIds.size);
     saveSelectionState();
     if (added && document.getElementById('recommendPanel').classList.contains('hidden')) {
         openRecommendPanel();
@@ -814,6 +1033,8 @@ function updateVisibleCounts() {
 }
 
 function scrollSidebarTo(id) {
+    const listPanel = document.getElementById('listPanel');
+    if (listPanel && listPanel.classList.contains('panel-collapsed')) return;
     const card = document.getElementById(`card-${id}`);
     if (card) {
         if (activeLayer !== 'tickets') switchLayer('tickets');
@@ -856,7 +1077,7 @@ function clearSelections() {
     stopAddedDeltas.clear();
     lastRouteMetrics = null;
     pendingAddedStopKey = null;
-    document.getElementById('selectedCount').innerText = '0';
+    updateSelectedCountUi(0);
     saveSelectionState();
     scheduleRecalcSuggestions();
 }
@@ -889,14 +1110,26 @@ function toggleFilterPanel() {
     const panel = document.getElementById('filterPanel');
     const icon = document.getElementById('filterToggleIcon');
     const isCollapsed = panel.classList.toggle('panel-collapsed');
-    icon.textContent = isCollapsed ? 'chevron_right' : 'chevron_left';
+    if (icon) icon.textContent = isCollapsed ? 'chevron_right' : 'chevron_left';
+    if (!isCollapsed && isMobileViewport()) {
+        const listPanel = document.getElementById('listPanel');
+        const listIcon = document.getElementById('listToggleIcon');
+        if (listPanel) listPanel.classList.add('panel-collapsed');
+        if (listIcon) listIcon.textContent = 'chevron_left';
+    }
 }
 
 function toggleListPanel() {
     const panel = document.getElementById('listPanel');
     const icon = document.getElementById('listToggleIcon');
     const isCollapsed = panel.classList.toggle('panel-collapsed');
-    icon.textContent = isCollapsed ? 'chevron_left' : 'chevron_right';
+    if (icon) icon.textContent = isCollapsed ? 'chevron_left' : 'chevron_right';
+    if (!isCollapsed && isMobileViewport()) {
+        const filterPanel = document.getElementById('filterPanel');
+        const filterIcon = document.getElementById('filterToggleIcon');
+        if (filterPanel) filterPanel.classList.add('panel-collapsed');
+        if (filterIcon) filterIcon.textContent = 'chevron_right';
+    }
 }
 
 function fitToVisibleMarkers() {
@@ -1151,7 +1384,7 @@ function toggleTaskHighlight(id) {
         if (checkbox) checkbox.checked = true;
         if (m) setMarkerSelectedStyle(m, '#d97706', 3.5);
     }
-    document.getElementById('selectedCount').innerText = selectedIds.size + selectedTaskIds.size;
+    updateSelectedCountUi(selectedIds.size + selectedTaskIds.size);
     saveSelectionState();
     if (added && document.getElementById('recommendPanel').classList.contains('hidden')) {
         openRecommendPanel();
@@ -1171,6 +1404,8 @@ function handleTaskCardClick(id, event) {
 }
 
 function scrollTaskSidebarTo(id) {
+    const listPanel = document.getElementById('listPanel');
+    if (listPanel && listPanel.classList.contains('panel-collapsed')) return;
     const card = document.getElementById(`task-card-${id}`);
     if (card) {
         if (activeLayer !== 'tasks') switchLayer('tasks');
@@ -1275,3 +1510,6 @@ const sortByEl = document.getElementById('sortBy');
 if (sortByEl) {
     sortByEl.addEventListener('change', () => { applySorting(); saveFilters(); });
 }
+
+// Collapse sidebars immediately on mobile viewports (desktop stays open)
+initMobileLayout();

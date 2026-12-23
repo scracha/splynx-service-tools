@@ -17,8 +17,10 @@ header('Content-Type: text/html');
 $lat = isset($_GET['lat']) ? (float)$_GET['lat'] : 0.0;
 $lng = isset($_GET['lng']) ? (float)$_GET['lng'] : 0.0;
 
+$browserMapsKey = !empty($googleMapsBrowserKey) ? (string)$googleMapsBrowserKey : (string)($googleApiKey ?? '');
+
 // Simple validation
-if ($lat !== 0.0 && $lng !== 0.0 && !empty($googleApiKey)) {
+if ($lat !== 0.0 && $lng !== 0.0 && $browserMapsKey !== '') {
     // Basic HTML container for the map
     echo "<!DOCTYPE html>
 <html lang=\"en\">
@@ -35,7 +37,7 @@ if ($lat !== 0.0 && $lng !== 0.0 && !empty($googleApiKey)) {
 <body>";
     
     // Call the external PHP function to render the map HTML/JS
-    displayMap($googleApiKey, $lat, $lng);
+    displayMap($browserMapsKey, $lat, $lng);
 
     echo "</body>
 </html>";

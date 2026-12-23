@@ -6,7 +6,8 @@
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/store_helpers.php';
-global $googleApiKey, $googleMapId, $dashboardTitle, $defaultLat, $defaultLng, $geoBoundary, $geocodeRegion, $workLat, $workLng, $workLabel;
+global $googleApiKey, $googleMapsBrowserKey, $googleMapId, $dashboardTitle, $defaultLat, $defaultLng, $geoBoundary, $geocodeRegion, $workLat, $workLng, $workLabel;
+$browserMapsKey = !empty($googleMapsBrowserKey) ? (string)$googleMapsBrowserKey : (string)($googleApiKey ?? '');
 
 $dispatchOriginLat = isset($workLat) && is_numeric($workLat) ? (float)$workLat : (float)$defaultLat;
 $dispatchOriginLng = isset($workLng) && is_numeric($workLng) ? (float)$workLng : (float)$defaultLng;
@@ -171,6 +172,7 @@ function assetVersion(string $relPath): int {
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title><?php echo htmlspecialchars($dashboardTitle); ?></title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="stylesheet" href="assets/tailwind_dispatch.css?v=<?php echo assetVersion('assets/tailwind_dispatch.css'); ?>">
@@ -180,16 +182,26 @@ function assetVersion(string $relPath): int {
 </head>
 <body class="h-screen flex flex-col overflow-hidden">
 
-    <header class="bg-slate-900 text-white p-4 shadow-lg flex flex-wrap justify-between items-center gap-2 z-10 no-print">
-        <div class="flex items-center space-x-3">
-            <div class="p-2 bg-blue-600 rounded-lg font-bold">WB</div>
-            <div>
-                <h1 class="text-lg font-bold"><?php echo htmlspecialchars($dashboardTitle); ?></h1>
-                <div class="text-[10px] text-slate-400 font-bold">TICKETS: <span class="text-emerald-400 uppercase"><?php echo $syncDisplay; ?></span> &middot; TASKS: <span class="text-amber-400 uppercase"><?php echo $taskSyncDisplay; ?></span></div>
+    <header id="appHeader" class="bg-slate-900 text-white p-4 shadow-lg flex flex-wrap justify-between items-center gap-2 z-10 no-print">
+        <div class="header-brand-row flex items-center justify-between gap-2">
+            <div class="flex items-center space-x-3 min-w-0">
+                <div class="p-2 bg-blue-600 rounded-lg font-bold shrink-0">WB</div>
+                <div class="min-w-0">
+                    <h1 class="text-lg font-bold truncate"><?php echo htmlspecialchars($dashboardTitle); ?></h1>
+                    <div class="text-[10px] text-slate-400 font-bold truncate">TICKETS: <span class="text-emerald-400 uppercase"><?php echo $syncDisplay; ?></span> &middot; TASKS: <span class="text-amber-400 uppercase"><?php echo $taskSyncDisplay; ?></span></div>
+                </div>
+            </div>
+            <div class="mobile-only items-center gap-1.5 shrink-0">
+                <button type="button" id="mobileSearchBtn" onclick="toggleMobileSearch()" class="mobile-icon-btn" aria-label="Search map" title="Search address or lat, lng">
+                    <span class="material-icons">search</span>
+                </button>
+                <button type="button" id="mobileToolsBtn" onclick="toggleMobileHeaderMenu()" class="mobile-icon-btn" aria-label="Toggle tools menu" title="Tools &amp; toggles">
+                    <span class="material-icons">menu</span>
+                </button>
             </div>
         </div>
 
-        <div class="flex flex-wrap items-center bg-slate-800 px-3 py-1.5 rounded-full border border-slate-700 gap-3">
+        <div id="headerControlsGroup" class="mobile-header-extras flex flex-wrap items-center bg-slate-800 px-3 py-1.5 rounded-full border border-slate-700 gap-3">
             <div class="flex items-center space-x-2">
                 <label class="flex items-center cursor-pointer"><input type="checkbox" id="showTicketsToggle" checked onchange="onTicketToggle()" class="w-4 h-4 accent-emerald-500 mr-1"><span class="text-[10px] font-bold text-emerald-400 uppercase">Tickets</span></label>
                 <label class="flex items-center cursor-pointer"><input type="checkbox" id="showTasksToggle" checked onchange="onTaskToggle()" class="w-4 h-4 accent-amber-500 mr-1"><span class="text-[10px] font-bold text-amber-400 uppercase">Tasks</span></label>
@@ -212,7 +224,7 @@ function assetVersion(string $relPath): int {
             </label>
         </div>
 
-        <div class="flex items-center space-x-2">
+        <div id="headerActionsGroup" class="mobile-header-extras flex items-center space-x-2">
             <button id="refreshBannerBtn" onclick="window.location.reload()" class="hidden bg-amber-500 hover:bg-amber-600 text-slate-900 px-3 py-2 rounded text-xs font-black shadow-md animate-pulse">UPDATES AVAILABLE - RELOAD</button>
             <button onclick="fitToVisibleMarkers()" class="bg-purple-600 px-3 py-2 rounded text-xs font-bold shadow-md" title="Zoom to visible tickets">FIT MAP</button>
             <button id="recommendBtn" onclick="toggleRecommendPanel()" class="bg-amber-600 hover:bg-amber-500 px-3 py-2 rounded text-xs font-bold shadow-md" title="Show/Hide Smart Dispatch Suggestions">SUGGEST</button>
@@ -222,7 +234,7 @@ function assetVersion(string $relPath): int {
         </div>
     </header>
 
-    <div class="flex flex-1 overflow-hidden">
+    <div class="flex flex-1 overflow-hidden min-h-0 min-w-0">
         <!-- Left toggle button -->
         <button class="panel-toggle-btn left-toggle no-print" onclick="toggleFilterPanel()" id="filterToggle" title="Toggle filters">
             <span class="material-icons" id="filterToggleIcon">chevron_left</span>
@@ -395,8 +407,8 @@ function assetVersion(string $relPath): int {
         </aside>
 
         <!-- CENTER: Map -->
-        <main class="flex-1 relative" id="mapContainer">
-            <div class="map-search-container no-print">
+        <main class="flex-1 relative min-h-0 min-w-0 overflow-hidden" id="mapContainer">
+            <div id="mapSearchContainer" class="map-search-container no-print">
                 <div class="flex bg-white rounded-lg shadow-xl border border-slate-300 overflow-hidden p-1">
                     <input type="text" id="mapSearchInput" placeholder="Enter address or lat, lng..."
                            class="flex-1 px-3 py-2 text-sm outline-none" onkeypress="if(event.key === 'Enter') searchMapLocation()">
@@ -406,6 +418,9 @@ function assetVersion(string $relPath): int {
                 </div>
             </div>
             <div id="map"></div>
+            <button type="button" id="locateMeBtn" onclick="locateMe()" class="locate-me-btn no-print" aria-label="Zoom to my location" title="Zoom to my current location">
+                <span class="material-icons">my_location</span>
+            </button>
 
             <!-- Draggable / Minifiable / Maximizable Smart Dispatch Panel -->
             <div id="recommendPanel" class="hidden no-print absolute rounded-xl shadow-2xl border border-slate-300 z-20 flex flex-col">
@@ -414,31 +429,45 @@ function assetVersion(string $relPath): int {
                         <span class="material-icons text-amber-400 text-base">alt_route</span>
                         <span class="text-xs font-black uppercase tracking-wider">Smart Dispatch Suggestions</span>
                     </div>
-                    <div class="flex items-center gap-1">
-                        <button type="button" id="recommendMinBtn" onclick="toggleMinimizeRecommend()" class="text-slate-300 hover:text-white text-xs font-bold px-1.5 py-0.5 rounded hover:bg-slate-700" title="Minimize / Restore">_</button>
-                        <button type="button" id="recommendMaxBtn" onclick="toggleMaximizeRecommend()" class="text-slate-300 hover:text-white text-xs font-bold px-1.5 py-0.5 rounded hover:bg-slate-700" title="Maximize / Restore">&#9633;</button>
-                        <button type="button" onclick="closeRecommendPanel()" class="text-slate-300 hover:text-white text-sm font-bold px-1.5 py-0.5 rounded hover:bg-slate-700" title="Close">&times;</button>
+                    <div class="recommend-win-btns flex items-center gap-1">
+                        <button type="button" id="recommendMinBtn" onclick="toggleMinimizeRecommend()" class="text-slate-300 hover:text-white text-xs font-bold px-2 py-1 rounded hover:bg-slate-700" title="Minimize / Restore">_</button>
+                        <button type="button" id="recommendMaxBtn" onclick="toggleMaximizeRecommend()" class="text-slate-300 hover:text-white text-xs font-bold px-2 py-1 rounded hover:bg-slate-700" title="Maximize / Restore">&#9633;</button>
+                        <button type="button" id="recommendCloseBtn" onclick="closeRecommendPanel()" class="text-slate-300 hover:text-white text-sm font-bold px-2 py-1 rounded hover:bg-slate-700" title="Close">&times;</button>
                     </div>
                 </div>
                 <div id="recommendBody" class="flex-1 flex flex-col min-h-0">
                     <div id="recommendControls" class="shrink-0 px-3 py-2 border-b border-slate-200 text-[11px] space-y-1.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
-                            <div>
+                            <div class="min-w-0">
                                 <span class="font-bold text-slate-500 uppercase">Start:</span>
                                 <span id="dispatchStartLabel" class="font-bold text-slate-800"></span>
                             </div>
-                            <div class="flex flex-wrap items-center gap-1">
+                            <div class="recommend-origin-btns flex flex-wrap items-center gap-1">
+                                <button type="button" id="nearMeOriginBtn" onclick="useCurrentLocationForDispatch()" class="text-[10px] bg-blue-600 text-white border border-blue-600 hover:bg-blue-700 px-2 py-0.5 rounded font-bold" title="Find nearest jobs from your current GPS location">Near Me</button>
                                 <button type="button" id="pickOriginBtn" onclick="togglePickOriginMode()" class="text-[10px] bg-white border border-slate-300 hover:bg-slate-100 px-2 py-0.5 rounded font-bold text-emerald-700" title="Click on map to set start (free)">Pick on map</button>
                                 <button type="button" onclick="useSearchAsOrigin()" class="text-[10px] bg-white border border-slate-300 hover:bg-slate-100 px-2 py-0.5 rounded font-bold text-blue-700" title="Use last map search pin as start">Use Search Pin</button>
                                 <button type="button" onclick="toggleStartEditor()" class="text-[10px] bg-white border border-slate-300 hover:bg-slate-100 px-2 py-0.5 rounded font-bold text-slate-700">Set Start</button>
                                 <button type="button" id="resetStartBtn" onclick="resetDispatchOrigin()" class="hidden text-[10px] bg-white border border-slate-300 hover:bg-slate-100 px-2 py-0.5 rounded font-bold text-amber-700">Reset to Work</button>
                             </div>
                         </div>
+                        <div class="mobile-origin-row items-center gap-2">
+                            <select id="mobileOriginSelect" onchange="onMobileOriginChange(this.value)" class="flex-1 border border-slate-300 rounded px-2 py-1 bg-white text-xs font-semibold text-slate-800" aria-label="Choose start point">
+                                <option value="">Set start...</option>
+                                <option value="nearme">Near Me (GPS)</option>
+                                <option value="work">Work (Default)</option>
+                                <option value="pick">Tap Map Pin</option>
+                                <option value="search">Search Pin</option>
+                                <option value="custom">Enter Address / Coords...</option>
+                            </select>
+                            <button type="button" id="recommendSettingsBtn" onclick="toggleRecommendOptions()" class="recommend-cog-btn" aria-label="Smart Dispatch options" title="Options">
+                                <span class="material-icons">settings</span>
+                            </button>
+                        </div>
                         <div id="startEditorRow" class="hidden flex gap-1.5 pt-1">
                             <input type="text" id="customStartInput" placeholder="lat, lng (free) or address..." class="flex-1 px-2 py-1 border border-slate-300 rounded text-xs" onkeypress="if(event.key==='Enter') applyCustomStart()">
                             <button type="button" onclick="applyCustomStart()" class="bg-slate-800 text-white px-2.5 py-1 rounded text-[10px] font-bold">Set</button>
                         </div>
-                        <div class="flex flex-wrap items-center gap-3 pt-0.5">
+                        <div id="recommendOptionsRow" class="flex flex-wrap items-center gap-3 pt-0.5">
                             <label class="flex items-center gap-1 cursor-pointer">
                                 <input type="checkbox" id="returnToWorkToggle" checked onchange="scheduleRecalcSuggestions()" class="accent-blue-600">
                                 <span class="font-semibold text-slate-700">Return to start</span>
@@ -469,7 +498,7 @@ function assetVersion(string $relPath): int {
                                 </select>
                             </label>
                         </div>
-                        <div id="routeSummary" class="text-[10px] text-slate-600 font-medium"></div>
+                        <div id="routeSummary" class="text-xs text-slate-900 font-bold bg-slate-100/90 px-2 py-1 rounded"></div>
                     </div>
                     <div id="selectedRouteSection" class="hidden shrink-0 px-3 py-1.5 bg-white/70 border-b border-slate-200 max-h-36 overflow-y-auto">
                         <div class="flex items-center justify-between mb-1">
@@ -497,7 +526,7 @@ function assetVersion(string $relPath): int {
                         <h2 class="text-sm font-black uppercase tracking-wider">Dispatch List (<span id="dispatchModalCount">0</span>)</h2>
                         <span id="dispatchInfoStatus" class="text-[11px] text-amber-300 font-medium ml-2"></span>
                     </div>
-                    <button type="button" onclick="closeDispatchPrintModal()" class="text-slate-300 hover:text-white text-lg font-bold px-2 leading-none" title="Close">&times;</button>
+                    <button type="button" id="dispatchModalCloseBtn" onclick="closeDispatchPrintModal()" class="text-slate-300 hover:text-white text-lg font-bold px-2 leading-none" title="Close">&times;</button>
                 </div>
                 <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div class="flex flex-wrap items-center gap-2">
@@ -519,22 +548,25 @@ function assetVersion(string $relPath): int {
                         </button>
                     </div>
                 </div>
-                <div class="flex-1 overflow-auto p-4">
-                    <table class="min-w-full border border-slate-300 border-collapse text-xs">
-                        <thead>
-                            <tr class="bg-slate-100 text-slate-700 text-left">
-                                <th class="border border-slate-300 px-2.5 py-2">ID</th>
-                                <th class="border border-slate-300 px-2.5 py-2">Customer</th>
-                                <th class="border border-slate-300 px-2.5 py-2">Subject/Title</th>
-                                <th class="border border-slate-300 px-2.5 py-2">Address</th>
-                                <th class="border border-slate-300 px-2.5 py-2"><?php echo htmlspecialchars($dispatchInfoColLabel); ?></th>
-                                <th class="border border-slate-300 px-2.5 py-2">Ticket Age</th>
-                                <th class="border border-slate-300 px-2.5 py-2">Cal Time</th>
-                                <th class="border border-slate-300 px-2.5 py-2 text-center">Cal</th>
-                            </tr>
-                        </thead>
-                        <tbody id="dispatchModalTableBody"></tbody>
-                    </table>
+                <div class="flex-1 overflow-auto p-4 dispatch-modal-scroll">
+                    <div id="dispatchDesktopTableWrap">
+                        <table class="min-w-full border border-slate-300 border-collapse text-xs">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 text-left">
+                                    <th class="border border-slate-300 px-2.5 py-2">ID</th>
+                                    <th class="border border-slate-300 px-2.5 py-2">Customer</th>
+                                    <th class="border border-slate-300 px-2.5 py-2">Subject/Title</th>
+                                    <th class="border border-slate-300 px-2.5 py-2">Address</th>
+                                    <th class="border border-slate-300 px-2.5 py-2"><?php echo htmlspecialchars($dispatchInfoColLabel); ?></th>
+                                    <th class="border border-slate-300 px-2.5 py-2">Ticket Age</th>
+                                    <th class="border border-slate-300 px-2.5 py-2">Cal Time</th>
+                                    <th class="border border-slate-300 px-2.5 py-2 text-center">Cal</th>
+                                </tr>
+                            </thead>
+                            <tbody id="dispatchModalTableBody"></tbody>
+                        </table>
+                    </div>
+                    <div id="dispatchMobileCards" class="dispatch-mobile-cards"></div>
                 </div>
             </div>
         </div>
@@ -724,12 +756,36 @@ function assetVersion(string $relPath): int {
         </aside>
     </div>
 
+    <!-- Mobile-only thumb-friendly bottom navigation bar (hidden on desktop) -->
+    <nav id="mobileBottomBar" class="mobile-bottom-bar no-print" aria-label="Mobile quick actions">
+        <button type="button" onclick="toggleFilterPanel()" class="mobile-nav-btn">
+            <span class="material-icons">filter_list</span>
+            <span>Filters</span>
+        </button>
+        <button type="button" onclick="toggleListPanel()" class="mobile-nav-btn">
+            <span class="material-icons">list</span>
+            <span>List</span>
+        </button>
+        <button type="button" onclick="useCurrentLocationForDispatch()" class="mobile-nav-btn mobile-nav-primary">
+            <span class="material-icons">near_me</span>
+            <span>Near Me</span>
+        </button>
+        <button type="button" onclick="toggleRecommendPanel()" class="mobile-nav-btn">
+            <span class="material-icons">alt_route</span>
+            <span>Suggest</span>
+        </button>
+        <button type="button" onclick="printSelected()" class="mobile-nav-btn">
+            <span class="material-icons">event_note</span>
+            <span>Schedule (<span id="mobileSelectedCount">0</span>)</span>
+        </button>
+    </nav>
+
     <script>
         window.DISPATCH_CONFIG = <?php echo json_encode($dispatchClientConfig, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
     </script>
     <script src="assets/ticket_map_core.js?v=<?php echo assetVersion('assets/ticket_map_core.js'); ?>"></script>
     <script src="assets/smart_dispatch.js?v=<?php echo assetVersion('assets/smart_dispatch.js'); ?>"></script>
     <script src="assets/dispatch_modal.js?v=<?php echo assetVersion('assets/dispatch_modal.js'); ?>"></script>
-    <script async defer src="https://maps.googleapis.com/maps/api/js?key=<?php echo htmlspecialchars($googleApiKey, ENT_QUOTES, 'UTF-8'); ?>&amp;libraries=geocoding,marker&amp;loading=async&amp;callback=initMap"></script>
+    <script async defer src="https://maps.googleapis.com/maps/api/js?key=<?php echo htmlspecialchars($browserMapsKey, ENT_QUOTES, 'UTF-8'); ?>&amp;libraries=geocoding,marker&amp;loading=async&amp;callback=initMap" onerror="if(typeof showMapErrorBanner==='function')showMapErrorBanner('Failed to load maps.googleapis.com (DNS/VPN/ad-blocker)')"></script>
 </body>
 </html>
